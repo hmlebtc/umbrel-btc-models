@@ -966,6 +966,26 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
       }
       out = out.concat(extra).sort(function (p, q) { return p - q; });
     }
+    // (v0.6.0) a range narrower than about half a decade (the 100/50 view's short ranges)
+    // can leave fewer than three labels, or none. Only then, use 1-2-5 steps, then every
+    // integer multiple, then plain linear steps; a range that already has three or more
+    // labels keeps exactly the ticks above.
+    if (out.length < 3) {
+      var sets = [[1, 2, 5], [1, 2, 3, 4, 5, 6, 7, 8, 9]];
+      for (var si = 0; si < sets.length; si++) {
+        var fine = [];
+        for (var d = lo - 1; d <= hi; d++) {
+          for (var mi = 0; mi < sets[si].length; mi++) {
+            var fv = sets[si][mi] * Math.pow(10, d);
+            if (fv >= yDom.min && fv <= yDom.max) fine.push(fv);
+          }
+        }
+        if (fine.length >= 3) return fine.sort(function (p, q) { return p - q; });
+      }
+      var lstep = niceNum((yDom.max - yDom.min) / 4, true), lin = [];
+      for (var lv = Math.ceil(yDom.min / lstep) * lstep; lv <= yDom.max + 1e-9 * lstep; lv += lstep) lin.push(lv);
+      if (lin.length > out.length) return lin;
+    }
     return out;
   }
 

@@ -245,6 +245,10 @@ export function startupJobKind(
   if (priceCount === 0 || current === null) return 'initial-sync';
   if (!current.refraction && heightCount === 0) return 'refit';
   if (!current.trends && heightCount > 0) return 'refit';
+  // Presence only, deliberately not validEmaRecord(): a refit stores whatever block the
+  // engine produced, so if it kept producing one that fails validation, a validity test
+  // here would start a refit on every restart. An invalid block is served as absent
+  // (404) by the API and is replaced at the next scheduled refit.
   if (!current.ema10050) return 'refit';
   return null;
 }

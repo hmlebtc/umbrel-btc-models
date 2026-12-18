@@ -435,6 +435,13 @@ test("settings, help and explainer: the definition, the two choices, in-sample, 
   assert.match(help(b, "yearEndTable"), /no projection rows/);
   assert.match(help(b, "bandMode"), /100\/50 model has no bands/);
   assert.match(help(b, "emaShare"), /1 December 2013/);
+  // the 50% line's record comes from the live statistics, the Plan C figure only as a dated quote
+  const bl = EMA_REC.stats.belowLower;
+  assert.ok(bl.count >= 1, "fixture has a close below the 50% line");
+  assert.match(help(b, "emaHalf"), new RegExp("to the last close \\(" + LAST + "\\)"));
+  for (const d of bl.dates) assert.ok(help(b, "emaHalf").includes(d), "emaHalf help lacks " + d);
+  assert.ok(!help(b, "emaHalf").includes("14 January 2015"));
+  assert.match(help(b, "emaFurther"), /in his 2026-12-18 post, on the 2026-12-17 close/);
   assert.match(help(b, "emaCycles"), /in-sample history/);
   assert.match(help(b, "modelSwitch"), /four views/);
   assert.equal(shown(b, "explainPanelEma"), false);
@@ -521,4 +528,21 @@ test("chart: without the series the power law stays; leaving 100/50 restores the
   const rt = JSON.stringify(paint((c) => { c.setEma!(EMA_SERIES); c.setMode!("ema10050"); c.redraw!(); c.setMode!("powerLaw"); c.setEma!(null); }).main);
   assert.equal(rt, pl, "the power-law frame differs after a 100/50 round trip");
   assert.ok(texts(paint(() => {}).main).some((t) => /^204\d$/.test(t)), "the power law still runs to the 2040s");
+});
+
+test("chart: the log y axis keeps at least three labels on the 100/50 view's short ranges", () => {
+  const yLabels = (seq: Array<{ k: string; n: string; v: unknown }>): string[] => texts(seq).filter((t) => t.startsWith("$"));
+  for (const preset of ["6m", "1y", "4y", "full"]) {
+    for (const yMode of ["log", "linear"]) {
+      const { main } = paint((c) => { c.setPrefs!({ yMode }); c.setEma!(EMA_SERIES); c.setMode!("ema10050"); c.setPreset!(preset); });
+      const ys = yLabels(main);
+      assert.ok(ys.length >= 3, preset + " " + yMode + ": " + ys.join(","));
+      assert.equal(new Set(ys).size, ys.length, preset + " " + yMode + " duplicate labels: " + ys.join(","));
+    }
+  }
+  // ranges that already have three or more labels keep exactly the decade and 3x ticks
+  const { main } = paint((c) => { c.setPrefs!({ yMode: "log" }); c.setPreset!("full"); });
+  const pl = yLabels(main);
+  assert.ok(pl.length >= 3);
+  for (const t of pl) assert.match(t, /^\$(1|3)(0*|0*K|0*M|0*B|0*T|\.00)$|^\$(1|3)0*,000$/, "power-law full range: " + pl.join(","));
 });

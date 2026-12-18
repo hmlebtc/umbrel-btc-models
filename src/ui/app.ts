@@ -3372,7 +3372,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       "Practical effect on the projections: full-sample paints the widest funnel (hindsight stretches the extremes); point-in-time is tighter; quantile regression is different in kind - its funnel narrows over time, so far-future ceilings sit much closer to trend and floors much higher. Parallel bands assume Bitcoin stays as volatile as its whole history; the narrowing funnel assumes the calming trend of the last four cycles continues. Neither is a prediction."
     ],
     yearEndTable: [
-      "December 31st values for every year: past years show the actual closing price; every year shows what the current fit puts the trend and the percentile lines at on that date. The columns are the lines whose legend chips are switched on, lowest to highest, with the trend placed where its value falls among them on the fit's last data date (on a tie it comes after the line): switch a chip on or off and the table follows at once. All model values are recomputed from live data at every refit, so this whole table shifts slightly as the fit updates. Years past ~2040 are shown faded - the model's own authors say not to lean on it out there.",
+      "December 31st values for every year: past years show the actual closing price; every year shows what the current fit puts the trend and the percentile lines at on that date. The columns are the lines whose legend chips are switched on, lowest to highest, with the trend placed where its value falls among them on the fit's last data date (on a tie it comes after the line). In the full-sample and point-in-time band modes every row then reads low to high; in the quantile-regression band mode each line has its own slope, so in later projection years the trend can cross a neighbouring line. Switch a chip on or off and the table follows at once. All model values are recomputed from live data at every refit, so this whole table shifts slightly as the fit updates. Years past ~2040 are shown faded - the model's own authors say not to lean on it out there.",
       "My holdings mode: enter how much BTC you expect to hold at the end of each year - one amount for every year, or per-year amounts if you plan to keep accumulating. The table then multiplies your holdings by each line's price for that year; past years use the actual closing price. The amounts are stored only on your Umbrel, behind its login. This is a what-if illustration, not financial advice.",
       "For years with an actual close, the actual value is tinted green when the year finished at or above the trend line, red when it finished below - the same above-or-below-trend read as the Deviation tile, year by year. For the year still in progress the comparison uses the trend at the date of the latest close, not December 31st. It is not a judgment of good or bad.",
       "Export CSV downloads exactly the columns shown - the lines whose chips are on, in the same order, plus the trend - with full-precision numbers, ready for Excel or any spreadsheet. In My holdings mode it exports your holdings and their values instead of prices.",
@@ -3405,11 +3405,23 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     "The 100-week exponential moving average (EMA) of the weekly close - the red line - at the last daily close, the value Plan C quotes. The weekly close is the Sunday close (UTC); each week the average moves 2/101 of the way toward that week's close. On a weekday the value is what the open week would read if it closed at that day's price.",
     "The sub-line adds today's live value: the same formula with the live price (the median of the exchanges, shown in the header) in place of a close. It moves with the price until the day closes."
   ];
-  HELP.emaHalf = "Half of the 100-week EMA: the blue '50% below' line, at the last daily close (and live today in the sub-line). Since December 2013 Bitcoin has closed below it on one day only, 14 January 2015 - a record of the past, not a floor.";
+  HELP.emaHalf = "Half of the 100-week EMA: the blue '50% below' line, at the last daily close (and live today in the sub-line). How often Bitcoin has closed below it since 1 December 2013 is counted in the 'Below the 50% line' tile - a record of the past, not a floor.";
+  // The emaHalf help with the record read from the live statistics (as the tile is),
+  // so it never goes out of date; the static text above is the fallback with no block.
+  function emaHalfHelp() {
+    var e = emaRec, st = e && e.stats, bl = st && st.belowLower;
+    if (!bl || !isNum(bl.count) || !Array.isArray(bl.dates) || !st.sample) return HELP.emaHalf;
+    var start = st.sample.start, end = st.sample.end, more = bl.count - bl.dates.length, rec;
+    if (bl.count === 0) rec = "From " + start + " to the last close (" + end + ") Bitcoin has not closed below it on any day";
+    else if (bl.count === 1) rec = "From " + start + " to the last close (" + end + ") Bitcoin has closed below it on one day only, " + bl.dates[0];
+    else rec = "From " + start + " to the last close (" + end + ") Bitcoin has closed below it on " + fmtInt(bl.count) + " days: " +
+      bl.dates.join(", ") + (more > 0 ? " and " + more + " more" : "");
+    return "Half of the 100-week EMA: the blue '50% below' line, at the last daily close (and live today in the sub-line). " + rec + " - a record of the past, not a floor.";
+  }
   HELP.emaClose = "The last completed daily close the 100/50 values are computed from, and its date. Coin Metrics daily closes are the series Plan C uses; if they are unavailable the app falls back to its own price series and says so here. Today's live price is not a close, so it is only used for the live values in the sub-lines.";
   HELP.emaDev = "How far the last daily close sits from the 100-week EMA of the same day: close / EMA - 1. Negative is below the average. This is the figure Plan C quotes. The sub-line gives the same comparison for the live price against today's live EMA.";
   HELP.emaShare = "The share of daily closes above and below the 100-week EMA of their day, counted over every close from 1 December 2013 to the last close (a close exactly on the EMA counts as below). This is history - it says how often price has sat above the line, not what it will do next.";
-  HELP.emaFurther = "How many daily closes since 1 December 2013 sat further below the 100-week EMA than the last close does - Plan C's '95 days, 2%' - and their share of all closes in that period. History, not a forecast.";
+  HELP.emaFurther = "How many daily closes since 1 December 2013 sat further below the 100-week EMA than the last close does, and their share of all closes in that period. For comparison, Plan C quoted '95 days, 2%' in his 2026-12-18 post, on the 2026-12-17 close; the tile is recomputed at every update. History, not a forecast.";
   HELP.emaBelowHalf = "Daily closes since 1 December 2013 that fell below the 50% line, that is, more than 50% below the 100-week EMA of their day, with their dates. History, not a forecast.";
   HELP.emaCycles = [
     "One row per bear-market window: the deepest daily close relative to the 100-week EMA in the window, its date (the row is named after its month), and how many daily closes in the window were more than 20, 30, 40 and 50% below the EMA of their day.",
@@ -3562,6 +3574,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     else if (emaActive() && HELP_EMA[key] != null) body = HELP_EMA[key];
     else body = (rfm && HELP_RF[key] != null) ? HELP_RF[key] : HELP[key];
     if (key === "valuesSwitch") body = valuesHelp();
+    if (key === "emaHalf") body = emaHalfHelp();
     if (key === "modelSwitch" || key === "model") {
       var reason = rfUnavailableReason();
       if (reason) body = (Array.isArray(body) ? body : [body]).concat(["Refraction: " + reason]);

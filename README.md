@@ -120,7 +120,10 @@ configured projection end year. Since v0.6.0 its columns **follow the chart lege
 close** come exactly the percentile lines whose legend chips are switched on (and that the current fit
 has), sorted from lowest to highest, with **Trend** - which has no chip and is always drawn - placed **by
 value**: every listed line and the trend are evaluated on the fit's last data date and Trend goes where it
-falls (after a line worth the same, on a tie), so every row reads low to high whatever the band mode. With
+falls (after a line worth the same, on a tie). The order is set by the values on that one date: in the
+full-sample and point-in-time band modes every line runs parallel to the trend, so every row reads low to high,
+but in the quantile-regression band mode each line has its own slope, so in later projection years the trend
+can cross a neighbouring line, so those rows are not strictly low to high. With
 the default chips that is **Year | Actual close | 2.5% | 16.5% | Trend |
 83.5% | 97.5%**; switching on, say, 0.01% and 50% gives **... | 0.01% | 2.5% | 16.5% | 50% | Trend | 83.5% |
 97.5%** (Trend after 50% because the median sits at or below the trend on that date; a median above it
@@ -512,9 +515,11 @@ regenerated with `python3 -I scripts/gen_ema10050_golden_ts.py src/fixtures/hist
 
 **Data.** The values use the same closes as the Refraction and Trends fits: Coin Metrics daily closes, his
 series, when usable; otherwise the app's own daily series (block heights are not needed). The dashboard says
-which was used. The fallback is a daily average from blockchain.info, not a close: the EMA lands within about
-$50 of his and the headline percentages within a tenth of a point, but the lows and the table cells can differ
-by a few days. A failure is logged once in Activity and never fails the refit or the other models. A model
+which was used. The fallback is a daily average from blockchain.info, not a close, so the results show small differences: on
+the bundled fixture through 2026-07-10 the EMA is about $113 from the Coin Metrics value (79,856 vs 79,969), the
+share above the EMA 0.13 points (75.03% vs 74.90%), the count of closes further below than the last differs (625
+vs 653), and the lows land a day later (2015-01-15, 2018-12-16, 2022-11-10). The cycle table and the dates of the
+lows can differ by a few days from Plan C's. A failure is logged once in Activity and never fails the refit or the other models. A model
 saved by an earlier version has no 100/50 block: the pill says so until the refit that the app starts on its
 own shortly after it boots.
 
@@ -884,7 +889,8 @@ this app tries to surface these caveats rather than bury them:
   would too, and future cycles may not fit a calendar rule. On the app's fallback series (when Coin Metrics is
   unavailable) the lows and counts differ from his by a few days.
 - **100/50: the statistics are history.** Shares and counts of past closes say nothing certain about the next
-  cycle; the 50% line has been crossed once since 2013, which is a record, not a floor.
+  cycle; as of the 17 December 2026 close the 50% line had been crossed on one day since 2013 (2015-01-14), which
+  is a record, not a floor.
 - **Refraction: the record-low and stress lines are not floors.** They record the deepest close so far and
   the worst walk-forward miss of an earlier 0.1% line; daily closes can go below both, and one episode can
   set either. See [Record low and stress lines](#record-low-and-stress-lines).
