@@ -289,9 +289,13 @@ interface BootOpts {
   fitSource?: string; published?: boolean; failPuts?: boolean;
   /** v0.4.0: the /api/model.refraction record to serve (default RF_RECORD, the pre-v0.4.0 shape). */
   rfRecord?: Record<string, unknown>;
+  /** v0.6.0: localStorage seeded before boot (the saved chip state, as after a reload). */
+  storage?: Record<string, string>;
 }
 interface Boot {
   el(id: string): FakeEl; puts: unknown[]; app: Record<string, unknown>; settings: Record<string, unknown>;
+  /** v0.6.0: the page's localStorage (pass it back as BootOpts.storage to "reload"). */
+  store: Record<string, string>;
   requests: string[]; intervals: Array<{ fn: () => void; ms: number }>;
   release(i: number): void; flush(): Promise<void>; setNow(ms: number): void;
 }
@@ -345,7 +349,7 @@ async function boot(opts: BootOpts): Promise<Boot> {
       default: return reply({ status: 404, body: { ok: false, error: "nope" } });
     }
   };
-  const store: Record<string, string> = {};
+  const store: Record<string, string> = { ...(opts.storage ?? {}) };
   const noop = (): void => {};
   const intervals: Array<{ fn: () => void; ms: number }> = [];
   let clock = NOW_MS;
@@ -362,14 +366,14 @@ async function boot(opts: BootOpts): Promise<Boot> {
   const documentStub: Record<string, unknown> = {
     readyState: "complete", hidden: false, getElementById: el, querySelectorAll: () => [],
     createElement: () => makeEl(""), addEventListener: noop, removeEventListener: noop,
-    documentElement: { clientWidth: 1440, clientHeight: 900 },
+    documentElement: { clientWidth: 1440, clientHeight: 900 }, body: makeEl("body"),
   };
   const factory = new Function("window", "document", "fetch", "setInterval", "clearInterval", "setTimeout", "clearTimeout", "requestAnimationFrame", "Date", APP_JS) as (...a: unknown[]) => void;
   factory(windowStub, documentStub, fetchStub, (fn: () => void, ms: number) => { intervals.push({ fn, ms }); return intervals.length; }, noop, () => 0, noop, () => 0, FixedDate);
   const flush = async (): Promise<void> => { for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r)); };
   await flush();
   return {
-    el, puts, app: windowStub.PLApp as Record<string, unknown>, settings, requests, intervals, flush,
+    el, puts, app: windowStub.PLApp as Record<string, unknown>, settings, store, requests, intervals, flush,
     release: (i: number) => { const g = gates[i]; assert.ok(g, "no PUT #" + i + " waiting"); g(); },
     setNow: (ms: number) => { clock = ms; },
   };
@@ -381,6 +385,13 @@ const fullUsd = (v: number): string => "$" + Math.round(v).toLocaleString("en-US
 const click = (b: Boot, id: string): void => { for (const h of b.el(id).listeners.click ?? []) h({}); };
 // the status poll is the 10 s interval the app registers
 const statusPoll = (b: Boot): (() => void) => (b.intervals.find((i) => i.ms === 10000) as { fn: () => void }).fn;
+// (v0.6.0) Refraction chip maps: every line on, and the six lines the year-end table
+// showed before v0.6.0; the saved-prefs form of "every line on" for boot().
+const RF_LADDER_KEYS = ["r01", "r1", "r5", "r15", "r25", "r50", "r75", "r95", "r999"];
+const RF_ALL: Record<string, boolean> = Object.fromEntries([...RF_LADDER_KEYS, "rlow", "rstress"].map((k) => [k, true]));
+const RF_YT6: Record<string, boolean> = { r01: true, r5: true, r50: true, r75: true, r95: true, r999: true };
+const RF_ALL_STORE = { "bpl.rfprefs.v1": JSON.stringify({ lines: RF_ALL, bandFill: true }) };
+const PL_ALL: Record<string, boolean> = Object.fromEntries(["p0001", "p005", "p025", "p10", "p165", "p25", "p50", "p75", "p835", "p90", "p975", "p995", "p9999"].map((k) => [k, true]));
 
 test("Refraction mode: readouts, switch, tables and corner note follow the setting", async () => {
   const b = await boot({ model: "refraction" });
@@ -436,7 +447,8 @@ test("U3: a fit more than 3 days behind shows the warning chip and the last-clos
 });
 
 test("percentile table: Today equals the status block; horizons and Jan-1 milestones match the engine", async () => {
-  const b = await boot({ model: "refraction" });
+  // every chip on (saved prefs, as after a reload): all nine ladder rows
+  const b = await boot({ model: "refraction", storage: RF_ALL_STORE });
   const rows = b.el("pctTableRows").innerHTML.split("</tr>").filter((r) => r.includes("<td"));
   assert.equal(rows.length, 9, "rows 99.9 .. 0.1");
   // [full, abbreviated] of each value cell
@@ -455,8 +467,8 @@ test("percentile table: Today equals the status block; horizons and Jan-1 milest
   });
   assert.ok((rows[3] as string).includes("pt-fair"), "the 50% row is emphasised");
   // the pure helper agrees exactly
-  const data = (b.app.rf as { pctTableData: (f: unknown, hm: unknown, now: unknown) => { cols: Array<{ h: number }>; rows: Array<{ p: number; vals: number[] }> } })
-    .pctTableData(FIT, loadRF().heightMap(HEIGHTS_API), NOW_REF);
+  const data = (b.app.rf as { pctTableData: (f: unknown, hm: unknown, now: unknown, sel?: unknown) => { cols: Array<{ h: number }>; rows: Array<{ p: number; vals: number[] }> } })
+    .pctTableData(FIT, loadRF().heightMap(HEIGHTS_API), NOW_REF, RF_ALL);
   assert.deepEqual(data.cols.map((c) => c.h), hz);
   assert.equal(data.rows[3]?.vals[0], STATUS_RF.fairValueNow, "Today must be the status value bit for bit");
   // Jan-1 milestones under the same rule
@@ -579,25 +591,31 @@ test("one table render is time-zone independent", async () => {
 
 // ---- pure helpers: CSV, cells, tint, falsifiability ------------------------
 
+type RfCol = { p?: number; key: string; label: string; extra?: boolean };
 type RfHelpers = {
-  buildYearEndCsv: (rfx: unknown, series: unknown, holdings: unknown, endYear: number) => string;
-  modelCells: (rfx: unknown, ms: number, scale: number) => string;
+  buildYearEndCsv: (rfx: unknown, series: unknown, holdings: unknown, endYear: number, sel?: Record<string, boolean>) => string;
+  modelCells: (rfx: unknown, ms: number, scale: number, cols?: RfCol[]) => string;
+  columns: (fit: unknown, sel?: Record<string, boolean>) => RfCol[];
+  pctTableData: (f: unknown, hm: unknown, now: unknown, sel?: Record<string, boolean>) => { cols: Array<{ h: number }>; rows: Array<{ p: number | null; key: string; name: string; extra?: boolean; vals: number[] }> };
   tintClass: (rfx: unknown, y: number, nowY: number, close: unknown, ms: number) => string;
   falsifiability: (f: unknown, hm: unknown, series: unknown, now: unknown, spot: number | null, nowRef?: unknown) => { aboveFloor: boolean | null; noMonthBelow: boolean | null; runBelow: number | null };
   csvFileName: (isRf: boolean, m: unknown, pub?: { asOf: string | null }) => string;
 };
-async function helpers(): Promise<{ rf: RfHelpers; plCsv: (m: unknown, s: unknown, h: unknown, y: number) => string; rfx: unknown; hm: unknown }> {
+type PlCsv = (m: unknown, s: unknown, h: unknown, y: number, sel?: Record<string, boolean>) => string;
+async function helpers(): Promise<{ rf: RfHelpers; plCsv: PlCsv; rfx: unknown; hm: unknown }> {
   const b = await boot({ model: "powerLaw" });
   const RF = loadRF();
   const hm = RF.heightMap(HEIGHTS_API);
-  return { rf: b.app.rf as RfHelpers, plCsv: b.app.buildYearEndCsv as (m: unknown, s: unknown, h: unknown, y: number) => string, rfx: { fit: RF.readFit(FIT), hm, now: NOW_REF }, hm };
+  return { rf: b.app.rf as RfHelpers, plCsv: b.app.buildYearEndCsv as PlCsv, rfx: { fit: RF.readFit(FIT), hm, now: NOW_REF }, hm };
 }
+// the old six-column cells (0.1 | 5 | 50 | 75 | 95 | 99.9) of a context
+const cells6 = (rf: RfHelpers, rfx: unknown, ms: number, scale: number): string => rf.modelCells(rfx, ms, scale, rf.columns((rfx as { fit: unknown }).fit, RF_YT6));
 const NO_HOLD = { enabled: false, globalBtc: 0, perYear: {} };
 const HOLD_2 = { enabled: true, globalBtc: 2, perYear: {} };
 
-test("CSV: Refraction header, file name, every ladder line; the power-law export is unchanged", async () => {
+test("CSV: Refraction header, file name, every ladder line (all chips on); the power-law export ignores the refraction block", async () => {
   const { rf, plCsv, rfx } = await helpers();
-  const csv = rf.buildYearEndCsv(rfx, PRICE_ROWS, NO_HOLD, 2045);
+  const csv = rf.buildYearEndCsv(rfx, PRICE_ROWS, NO_HOLD, 2045, RF_ALL);
   assert.equal(csv.charCodeAt(0), 0xfeff, "BOM");
   const lines = csv.slice(1).split("\r\n");
   assert.equal(lines[0], "Year,Actual close,Block height,Height estimated,0.1%,1%,5%,15%,25%,50%,75%,95%,99.9%");
@@ -612,26 +630,33 @@ test("CSV: Refraction header, file name, every ladder line; the power-law export
   const d2040 = Math.round((Date.UTC(2040, 11, 31) - Date.UTC(2026, 10, 27)) / 86400000);
   assert.equal(r2040[2], String(NOW_H + 144 * d2040), "projected height for a future year");
   assert.equal(r2040[3], "yes");
-  const hold = rf.buildYearEndCsv(rfx, PRICE_ROWS, HOLD_2, 2045).slice(1).split("\r\n");
+  const hold = rf.buildYearEndCsv(rfx, PRICE_ROWS, HOLD_2, 2045, RF_ALL).slice(1).split("\r\n");
   assert.equal(hold[0], "Year,BTC held,Actual value,Block height,Height estimated,0.1% value,1% value,5% value,15% value,25% value,50% value,75% value,95% value,99.9% value");
   assert.equal(rf.csvFileName(true, { fittedAt: "2026-07-12T09:30:00.000Z" }), "btc-refraction-year-end_2026-07-12.csv");
   assert.equal(rf.csvFileName(false, { fittedAt: "2026-07-12T09:30:00.000Z" }), "btc-powerlaw-year-end_2026-07-12.csv");
-  // power-law builder: same header bytes as v0.1.8 even with a refraction block on the model
-  const pl = plCsv({ ...PL_MODEL, refraction: RF_RECORD }, PRICE_ROWS, NO_HOLD, 2045);
-  assert.equal(pl.slice(1).split("\r\n")[0], "Year,Actual close,0.01%,0.5%,2.5%,10%,16.5%,25%,50%,75%,83.5%,90%,97.5%,99.5%,99.99%,Trend");
-  assert.equal(pl, plCsv(PL_MODEL, PRICE_ROWS, NO_HOLD, 2045), "the refraction block changed the power-law CSV");
+  // power-law builder (every chip on): Trend after 50%, and a refraction block on the model changes nothing
+  const pl = plCsv({ ...PL_MODEL, refraction: RF_RECORD }, PRICE_ROWS, NO_HOLD, 2045, PL_ALL);
+  assert.equal(pl.slice(1).split("\r\n")[0], "Year,Actual close,0.01%,0.5%,2.5%,10%,16.5%,25%,50%,Trend,75%,83.5%,90%,97.5%,99.5%,99.99%");
+  assert.equal(pl, plCsv(PL_MODEL, PRICE_ROWS, NO_HOLD, 2045, PL_ALL), "the refraction block changed the power-law CSV");
 });
 
 // sha256 of v0.1.8's buildYearEndCsv on exactly these inputs, produced by running
-// the v0.1.8 (2a0dbd8) APP_JS itself: the power-law export must stay byte-identical.
+// the v0.1.8 (2a0dbd8) APP_JS itself. (v0.6.0) The export now follows the chips and
+// places the Trend by value (here: right after 50%, whose offset is 0), so it is no longer byte-identical; with every
+// chip on it must still hold exactly the v0.1.8 values: moving the Trend column back
+// to the end gives the v0.1.8 bytes.
 const V018_CSV = {
   price: { len: 5185, sha: "227ed415c4878d4f7a0c716c4623a946cdf3090d302d80bb1c41f96e5a7a77fe" },
   holdings: { len: 5281, sha: "f5ec3c40e6e717582da2ab696ddcc25b467b7abfcb2d028f18299be10ce12efd" },
 };
-test("power-law CSV is byte-identical to v0.1.8 (price and holdings modes)", async () => {
+test("power-law CSV with every chip on holds the v0.1.8 values, only the Trend column moved (price and holdings)", async () => {
   const { plCsv } = await helpers();
   for (const [name, hold] of [["price", NO_HOLD], ["holdings", { enabled: true, globalBtc: 0.5, perYear: { "2030": 2 } }]] as const) {
-    const csv = plCsv({ ...PL_MODEL, refraction: RF_RECORD }, PRICE_ROWS, hold, 2045);
+    const now = plCsv({ ...PL_MODEL, refraction: RF_RECORD }, PRICE_ROWS, hold, 2045, PL_ALL);
+    const rows = now.slice(1).split("\r\n").map((l) => l.split(","));
+    const ti = (rows[0] as string[]).findIndex((c) => c.startsWith("Trend"));
+    assert.equal(ti, (rows[0] as string[]).findIndex((c) => c.startsWith("50%")) + 1, name + ": Trend right after 50%");
+    const csv = "\uFEFF" + rows.map((r) => { const t = r.splice(ti, 1); return r.concat(t).join(","); }).join("\r\n");
     const want = V018_CSV[name];
     assert.equal(csv.length, want.len, name + " length");
     assert.equal(createHash("sha256").update(csv, "utf8").digest("hex"), want.sha, name + " bytes differ from v0.1.8");
@@ -640,11 +665,11 @@ test("power-law CSV is byte-identical to v0.1.8 (price and holdings modes)", asy
 
 test("year-end cells: six ascending Refraction columns, dashes without a height, tint vs the 50% line", async () => {
   const { rf, rfx } = await helpers();
-  const cells = [...rf.modelCells(rfx, Date.UTC(2030, 11, 31), 1).matchAll(/<td([^>]*)>([^<]*)<\/td>/g)].map((m) => m[2] as string);
+  const cells = [...cells6(rf, rfx, Date.UTC(2030, 11, 31), 1).matchAll(/<td([^>]*)>([^<]*)<\/td>/g)].map((m) => m[2] as string);
   assert.equal(cells.length, 6, "0.1 | 5 | 50 | 75 | 95 | 99.9");
   const vals = cells.map((c) => Number(c.slice(1)));
   for (let i = 1; i < vals.length; i++) assert.ok((vals[i - 1] as number) < (vals[i] as number), "not ascending: " + cells.join(" "));
-  const none = rf.modelCells({ fit: (rfx as { fit: unknown }).fit, hm: null }, Date.UTC(2030, 11, 31), 1);
+  const none = cells6(rf, { fit: (rfx as { fit: unknown }).fit, hm: null }, Date.UTC(2030, 11, 31), 1);
   assert.equal((none.match(/—/g) || []).length, 6, "no heights -> six dashes");
   assert.ok(none.includes('title="no block height for this date"'));
   const dec31 = Date.UTC(2020, 11, 31);
@@ -655,10 +680,10 @@ test("year-end cells: six ascending Refraction columns, dashes without a height,
   // U9: a past date the store lacks is estimated: cells carry "est.", no tint
   const short = { start: HEIGHTS_API.start, heights: HEIGHTS_API.heights.slice(0, 4018), tip: null }; // ends 2020-01-03
   const rfShort = { fit: (rfx as { fit: unknown }).fit, hm: loadRF().heightMap(short), now: NOW_REF };
-  const est = rf.modelCells(rfShort, Date.UTC(2021, 11, 31), 1);
+  const est = cells6(rf, rfShort, Date.UTC(2021, 11, 31), 1);
   assert.equal((est.match(/ est\.<\/td>/g) || []).length, 6, "estimated past cells must be marked: " + est);
   assert.equal(rf.tintClass(rfShort, 2021, 2026, ["2021-12-31", 1e9, 0], Date.UTC(2021, 11, 31)), "", "no tint on an estimated height");
-  assert.ok(!rf.modelCells(rfShort, Date.UTC(2030, 11, 31), 1).includes("est."), "future cells are projections, not marked est.");
+  assert.ok(!cells6(rf, rfShort, Date.UTC(2030, 11, 31), 1).includes("est."), "future cells are projections, not marked est.");
 });
 
 test("falsifiability chips: above-floor and the 30-close month rule", async () => {
@@ -943,7 +968,7 @@ test("Published power law: the explainer and the help popovers describe the publ
 });
 
 test("Published Refraction: the page runs on the published set; Today equals /api/status.published.refraction", async () => {
-  const b = await boot({ model: "refraction", fitSource: "published" });
+  const b = await boot({ model: "refraction", fitSource: "published", storage: RF_ALL_STORE });
   const P = STATUS_PUB.refraction;
   assert.equal(b.el("ro_fairValue").textContent, usd(P.fairValueNow));
   assert.equal(b.el("ro_n").textContent, usd(P.floorNow), "floor now");
@@ -1008,7 +1033,8 @@ test("CSV in Published mode: names carry 'published' (and the set's date); heade
   assert.equal(plCsv(pubPayload, PRICE_ROWS, HOLD_2, 2045).slice(1).split("\r\n")[0], "Year,BTC held,Actual value,Trend value");
   // the Refraction builder on the published set: the live header, published values
   const RFc = loadRF();
-  const csv = rf.buildYearEndCsv({ fit: RFc.readFit(PUB_BLOCK.refraction), hm, now: NOW_REF }, PRICE_ROWS, NO_HOLD, 2045).slice(1).split("\r\n");
+  // (v0.6.0) every chip on, Record low / Stress included: the published set has neither, so neither is a column
+  const csv = rf.buildYearEndCsv({ fit: RFc.readFit(PUB_BLOCK.refraction), hm, now: NOW_REF }, PRICE_ROWS, NO_HOLD, 2045, RF_ALL).slice(1).split("\r\n");
   assert.equal(csv[0], "Year,Actual close,Block height,Height estimated,0.1%,1%,5%,15%,25%,50%,75%,95%,99.9%");
   const r2020 = (csv.find((l) => l.startsWith("2020,")) as string).split(",");
   assert.equal(r2020[9], linePriceAt(PUB_FIT, 50, H_BY_DATE.get("2020-12-31") as number).toFixed(2));
@@ -1183,6 +1209,10 @@ const STATUS_RF_V04 = {
 };
 const EXTRA_COLORS = ["#94A3B8", "#C48B9F"];
 const ptRows = (b: Boot): string[] => b.el("pctTableRows").innerHTML.split("</tr>").filter((r) => r.includes("<td"));
+// (v0.6.0) the header labels the app wrote into one year-end header row
+const headLabels = (b: Boot, id: string): string[] => [...b.el(id).innerHTML.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1] as string);
+// whether a header row is on screen and names a column
+const headShows = (b: Boot, id: string, label: string): boolean => b.el(id).style.display !== "none" && headLabels(b, id).includes(label);
 type RFx = RFApi & { EXTRA_LINES: Array<{ key: string; name: string }>; extraPriceAt(f: unknown, k: string, h: number): number; hasExtra(f: unknown, k: string): boolean };
 
 test("v0.4.0 client: extraPriceAt mirrors the engine; offsetAt/linePriceAt are untouched; damaged blocks are dropped", () => {
@@ -1212,7 +1242,7 @@ test("v0.4.0 client: extraPriceAt mirrors the engine; offsetAt/linePriceAt are u
 });
 
 test("v0.4.0 Live: legend chips, readouts with captions, and two percentile-table rows at the bottom", async () => {
-  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04 });
+  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04, storage: RF_ALL_STORE });
   assert.equal(modeOf(b), "refraction");
   assert.equal(b.el("lg_rlow").style.display, "");
   assert.equal(b.el("lg_rstress").style.display, "");
@@ -1226,7 +1256,7 @@ test("v0.4.0 Live: legend chips, readouts with captions, and two percentile-tabl
   assert.equal(b.el("ro_rlow_sub").textContent, "deepest close vs anchor: " + rl.date + ", " + usd(rl.usd));
   assert.equal(b.el("ro_rstress_sub").textContent, "0.1% line less " + (100 * (1 - Math.pow(10, st.margin))).toFixed(1) + "%, worst walk-forward miss: " + st.worstDate);
   // the existing nine tiles read exactly as for the same fit without the new fields
-  const old = await boot({ model: "refraction" });
+  const old = await boot({ model: "refraction", storage: RF_ALL_STORE });
   for (const id of READOUT_IDS) assert.equal(b.el(id).textContent, old.el(id).textContent, id);
   assert.equal(old.el("rfExtraReadouts").style.display, "none", "an old record shows no new readouts");
   assert.equal(old.el("lg_rlow").style.display, "none");
@@ -1267,7 +1297,7 @@ test("v0.4.0 Live: readouts fall back to client evaluation when status lacks the
 });
 
 test("v0.4.0: stress null (no usable checkpoint) shows the record low only", async () => {
-  const b = await boot({ model: "refraction", rfRecord: { ...RF_RECORD_V04, stress: null }, statusRf: { ...STATUS_RF_V04, stress: null, stressNow: null } });
+  const b = await boot({ model: "refraction", rfRecord: { ...RF_RECORD_V04, stress: null }, statusRf: { ...STATUS_RF_V04, stress: null, stressNow: null }, storage: RF_ALL_STORE });
   assert.equal(b.el("lg_rlow").style.display, "");
   assert.equal(b.el("lg_rstress").style.display, "none");
   assert.equal(b.el("ro_rlow_tile").style.display, "");
@@ -1275,75 +1305,77 @@ test("v0.4.0: stress null (no usable checkpoint) shows the record low only", asy
   const rows = ptRows(b);
   assert.equal(rows.length, 10);
   assert.ok((rows[9] as string).includes("Record low"));
-  assert.equal(b.el("ytHeadRfPrice_rlow").style.display, "");
-  assert.equal(b.el("ytHeadRfPrice_rstress").style.display, "none");
+  assert.deepEqual(headLabels(b, "ytHeadRfPrice"), ["Year", "Actual close", "Record low", "0.1%", "1%", "5%", "15%", "25%", "50%", "75%", "95%", "99.9%"]);
   assert.equal(b.el("rfExplainStress").style.display, "none");
   const r2030 = b.el("yearTableRows").innerHTML.split("</tr>").find((r) => r.includes("<td>2030</td>")) as string;
-  assert.equal((r2030.match(/<td/g) || []).length, 2 + 6 + 1, "Year, Actual, six lines, Record low");
+  assert.equal((r2030.match(/<td/g) || []).length, 2 + 1 + 9, "Year, Actual, Record low, nine lines");
 });
 
-test("v0.4.0 year-end cells and CSV: Record low and Stress are the LAST columns; earlier columns do not move", async () => {
+test("v0.6.0 year-end cells and CSV: Stress and Record low are the FIRST model columns; the ladder follows unchanged", async () => {
   const { rf, rfx } = await helpers();
   const RF = loadRF();
   const rfx4 = { ...(rfx as Record<string, unknown>), fit: RF.readFit(RF_RECORD_V04) };
+  const SEL = { ...RF_YT6, rlow: true, rstress: true };
+  const fitOf = (c: unknown): unknown => (c as { fit: unknown }).fit;
   const dec = Date.UTC(2030, 11, 31);
   const cells = (html: string): string[] => [...html.matchAll(/<td([^>]*)>([^<]*)<\/td>/g)].map((m) => m[2] as string);
-  const c3 = cells(rf.modelCells(rfx, dec, 1));
-  const c4 = cells(rf.modelCells(rfx4, dec, 1));
+  assert.deepEqual(rf.columns(fitOf(rfx4), SEL).map((c) => c.label), ["Stress", "Record low", "0.1%", "5%", "50%", "75%", "95%", "99.9%"]);
+  assert.deepEqual(rf.columns(fitOf(rfx), SEL).map((c) => c.label), ["0.1%", "5%", "50%", "75%", "95%", "99.9%"], "an old record has no extra columns");
+  const c3 = cells(rf.modelCells(rfx, dec, 1, rf.columns(fitOf(rfx), SEL)));
+  const c4 = cells(rf.modelCells(rfx4, dec, 1, rf.columns(fitOf(rfx4), SEL)));
   assert.equal(c4.length, 8);
-  assert.deepEqual(c4.slice(0, 6), c3, "the six ladder columns are unchanged");
+  assert.deepEqual(c4.slice(2), c3, "the six ladder columns are unchanged");
   const h2030 = NOW_H + 144 * Math.round((dec - Date.UTC(2026, 10, 27)) / 86400000);
-  assert.equal(c4[6], usd(recordLowPriceAt(FIT_V04, h2030)));
-  assert.equal(c4[7], usd(stressPriceAt(FIT_V04, h2030)));
+  assert.equal(c4[0], usd(stressPriceAt(FIT_V04, h2030)));
+  assert.equal(c4[1], usd(recordLowPriceAt(FIT_V04, h2030)));
+  // ascending left to right: Stress < Record low < 0.1% < ... < 99.9%
+  const v = c4.map((c) => Number(c.slice(1)));
+  for (let i = 1; i < v.length; i++) assert.ok((v[i - 1] as number) < (v[i] as number), "not ascending: " + c4.join(" "));
   // holdings scale them like every other cell
-  const c4h = cells(rf.modelCells(rfx4, dec, 2));
-  assert.equal(c4h[7], usd(stressPriceAt(FIT_V04, h2030) * 2));
-  // CSV: the old header is a strict prefix; the new columns come last
-  const old = rf.buildYearEndCsv(rfx, PRICE_ROWS, NO_HOLD, 2045).slice(1).split("\r\n");
-  const neu = rf.buildYearEndCsv(rfx4, PRICE_ROWS, NO_HOLD, 2045).slice(1).split("\r\n");
-  assert.equal(neu[0], old[0] + ",Record low,Stress");
+  const c4h = cells(rf.modelCells(rfx4, dec, 2, rf.columns(fitOf(rfx4), SEL)));
+  assert.equal(c4h[0], usd(stressPriceAt(FIT_V04, h2030) * 2));
+  // CSV: the leading four columns keep their place; Stress, Record low next; then the old ladder columns
+  const old = rf.buildYearEndCsv(rfx, PRICE_ROWS, NO_HOLD, 2045, SEL).slice(1).split("\r\n");
+  const neu = rf.buildYearEndCsv(rfx4, PRICE_ROWS, NO_HOLD, 2045, SEL).slice(1).split("\r\n");
+  assert.equal(neu[0], "Year,Actual close,Block height,Height estimated,Stress,Record low,0.1%,5%,50%,75%,95%,99.9%");
+  assert.equal(old[0], "Year,Actual close,Block height,Height estimated,0.1%,5%,50%,75%,95%,99.9%");
   assert.equal(neu.length, old.length);
   for (let i = 1; i < neu.length; i++) {
     const a = (neu[i] as string).split(",");
     const b = (old[i] as string).split(",");
-    assert.deepEqual(a.slice(0, b.length), b, "row " + i + " moved");
-    assert.equal(a.length, b.length + 2);
+    assert.deepEqual(a.slice(0, 4), b.slice(0, 4), "row " + i + ": leading columns moved");
+    assert.deepEqual(a.slice(6), b.slice(4), "row " + i + ": ladder columns moved");
   }
   const r2020 = (neu.find((l) => l.startsWith("2020,")) as string).split(",");
   const h2020 = H_BY_DATE.get("2020-12-31") as number;
-  assert.equal(r2020[13], recordLowPriceAt(FIT_V04, h2020).toFixed(2));
-  assert.equal(r2020[14], stressPriceAt(FIT_V04, h2020).toFixed(2));
-  const holdOld = rf.buildYearEndCsv(rfx, PRICE_ROWS, HOLD_2, 2045).slice(1).split("\r\n");
-  const holdNew = rf.buildYearEndCsv(rfx4, PRICE_ROWS, HOLD_2, 2045).slice(1).split("\r\n");
-  assert.equal(holdNew[0], holdOld[0] + ",Record low value,Stress value");
+  assert.equal(r2020[4], stressPriceAt(FIT_V04, h2020).toFixed(2));
+  assert.equal(r2020[5], recordLowPriceAt(FIT_V04, h2020).toFixed(2));
+  const holdNew = rf.buildYearEndCsv(rfx4, PRICE_ROWS, HOLD_2, 2045, SEL).slice(1).split("\r\n");
+  assert.equal(holdNew[0], "Year,BTC held,Actual value,Block height,Height estimated,Stress value,Record low value,0.1% value,5% value,50% value,75% value,95% value,99.9% value");
   const h2030Row = (holdNew.find((l) => l.startsWith("2030,")) as string).split(",");
-  assert.equal(h2030Row[h2030Row.length - 1], (stressPriceAt(FIT_V04, h2030) * 2).toFixed(2));
-  // the page: header cells shown for the live v0.4.0 fit, hidden for an old record
+  assert.equal(h2030Row[5], (stressPriceAt(FIT_V04, h2030) * 2).toFixed(2));
+  // the page (default chips): the header rows the app writes lead with Stress, Record low
   const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04 });
-  assert.equal(b.el("ytHeadRfPrice_rlow").style.display, "");
-  assert.equal(b.el("ytHeadRfHoldings_rstress").style.display, "");
+  assert.deepEqual(headLabels(b, "ytHeadRfPrice"), ["Year", "Actual close", "Stress", "Record low", "0.1%", "5%", "50%", "95%", "99.9%"]);
+  assert.deepEqual(headLabels(b, "ytHeadRfHoldings"), ["Year", "BTC", "Actual value", "Stress", "Record low", "0.1%", "5%", "50%", "95%", "99.9%"]);
   const o = await boot({ model: "refraction" });
-  assert.equal(o.el("ytHeadRfPrice_rlow").style.display, "none");
-  // header order in the shell: after 99.9% in both Refraction header rows
-  for (const row of ["ytHeadRfPrice", "ytHeadRfHoldings"]) {
-    const i0 = DASHBOARD_HTML.indexOf('<tr id="' + row + '"');
-    const seg = DASHBOARD_HTML.slice(i0, DASHBOARD_HTML.indexOf("</tr>", i0));
-    assert.ok(seg.indexOf("99.9%") < seg.indexOf(">Record low<") && seg.indexOf(">Record low<") < seg.indexOf(">Stress<"), row);
-  }
+  assert.deepEqual(headLabels(o, "ytHeadRfPrice"), ["Year", "Actual close", "0.1%", "5%", "50%", "95%", "99.9%"], "an old record: no extra columns");
+  // the shell no longer carries per-column header cells for them
+  assert.ok(!DASHBOARD_HTML.includes("ytHeadRfPrice_rlow") && !DASHBOARD_HTML.includes("ytHeadRfHoldings_rstress"));
 });
 
 test("v0.4.0 Published: no extra lines, chips, rows, columns or readouts; the explainer says Live refit only", async () => {
-  const b = await boot({ model: "refraction", fitSource: "published", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04 });
+  const b = await boot({ model: "refraction", fitSource: "published", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04, storage: RF_ALL_STORE });
   assert.equal(valuesOf(b), "published");
   assert.equal(b.el("lg_rlow").style.display, "none");
   assert.equal(b.el("lg_rstress").style.display, "none");
   assert.equal(b.el("rfExtraReadouts").style.display, "none");
   assert.equal(ptRows(b).length, 9);
   assert.ok(!b.el("pctTableRows").innerHTML.includes("Record low"));
-  assert.equal(b.el("ytHeadRfPrice_rlow").style.display, "none");
-  assert.equal(b.el("ytHeadRfPrice_rstress").style.display, "none");
+  // every chip on, Record low / Stress included: the published set has neither, so neither is a column
+  assert.deepEqual(headLabels(b, "ytHeadRfPrice"), ["Year", "Actual close", "0.1%", "1%", "5%", "15%", "25%", "50%", "75%", "95%", "99.9%"]);
   const r2030 = b.el("yearTableRows").innerHTML.split("</tr>").find((r) => r.includes("<td>2030</td>")) as string;
-  assert.equal((r2030.match(/<td/g) || []).length, 2 + 6);
+  assert.equal((r2030.match(/<td/g) || []).length, 2 + 9);
   assert.equal(b.el("rfExplainStress").style.display, "none");
   assert.equal(b.el("rfExplainRecordLow").style.display, "");
   // the record-low paragraph's published wording (swapped in by data-pub)
@@ -1413,7 +1445,7 @@ test("v0.4.0 legend chips: present in the shell, wired like the ladder chips, hi
 // ---- v0.4.0 review: nothing new may linger after a Model or Values switch --------
 
 test("v0.4.0: Record low / Stress readouts, chips, rows and columns follow Model and Values switches without a reload", async () => {
-  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04 });
+  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04, storage: RF_ALL_STORE });
   const shown = (label: string): void => {
     assert.equal(modeOf(b), "refraction", label);
     assert.equal(valuesOf(b), "live", label);
@@ -1422,7 +1454,7 @@ test("v0.4.0: Record low / Stress readouts, chips, rows and columns follow Model
     assert.equal(b.el("ro_rstress_tile").style.display, "", label);
     assert.equal(b.el("lg_rlow").style.display, "", label + ": chip");
     assert.equal(b.el("lg_rstress").style.display, "", label + ": chip");
-    assert.equal(b.el("ytHeadRfPrice_rlow").style.display, "", label + ": column");
+    assert.ok(headShows(b, "ytHeadRfPrice", "Record low"), label + ": column");
     assert.equal(ptRows(b).length, 11, label + ": table rows");
     assert.equal(b.el("rfExplainStress").style.display, "", label + ": explainer");
   };
@@ -1430,8 +1462,8 @@ test("v0.4.0: Record low / Stress readouts, chips, rows and columns follow Model
     assert.equal(b.el("rfExtraReadouts").style.display, "none", label + ": readouts still on screen");
     assert.equal(b.el("ro_rlow_tile").style.display, "none", label);
     assert.equal(b.el("ro_rstress_tile").style.display, "none", label);
-    assert.equal(b.el("ytHeadRfPrice_rlow").style.display, "none", label + ": column header");
-    assert.equal(b.el("ytHeadRfHoldings_rstress").style.display, "none", label + ": column header");
+    assert.ok(!headShows(b, "ytHeadRfPrice", "Record low"), label + ": column header");
+    assert.ok(!headShows(b, "ytHeadRfHoldings", "Stress"), label + ": column header");
     const r2030 = b.el("yearTableRows").innerHTML.split("</tr>").find((r) => r.includes("<td>2030</td>")) as string;
     assert.ok(!r2030 || !r2030.includes(usd(stressPriceAt(FIT_V04, NOW_H + 144 * Math.round((Date.UTC(2030, 11, 31) - Date.UTC(2026, 10, 27)) / 86400000)))), label + ": stress cell");
   };
@@ -1496,8 +1528,182 @@ test("v0.4.0 styles: Record low dashed, Stress dotted, the same in chart, legend
   assert.ok(DASHBOARD_HTML.includes('<span class="lg-sw lg-sw-dash" style="color:#94a3b8"></span>Record low'));
   assert.ok(DASHBOARD_HTML.includes('<span class="lg-sw lg-sw-dotted" style="color:#c48b9f"></span>Stress'));
   assert.ok(DASHBOARD_HTML.includes("Record low (dashed grey") && DASHBOARD_HTML.includes("Stress (dotted rose)"));
-  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04 });
+  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04, storage: RF_ALL_STORE });
   const rows = ptRows(b);
   assert.ok((rows[9] as string).includes("pt-sw-dash"));
   assert.ok((rows[10] as string).includes("pt-sw-dot"));
 });
+
+// ===========================================================================
+//  v0.6.0 — the year-end tables, the percentile table and their CSV exports
+//  follow the legend chips, sorted low to high
+// ===========================================================================
+
+const yearRow = (b: Boot, y: number): string => b.el("yearTableRows").innerHTML.split("</tr>").find((r) => r.includes("<td>" + y + "</td>")) as string;
+const tdCount = (r: string): number => (r.match(/<td/g) || []).length;
+// Click the real Export CSV button and capture the text it hands to the download
+// (the Blob the app builds), so the test reads the export the user would get.
+function exportCsv(b: Boot): string {
+  const g = globalThis as unknown as { Blob: unknown; URL: { createObjectURL: unknown; revokeObjectURL: unknown } };
+  const saved = { Blob: g.Blob, create: g.URL.createObjectURL, revoke: g.URL.revokeObjectURL };
+  let text: string | null = null;
+  g.Blob = class { constructor(parts: string[]) { text = parts.join(""); } };
+  g.URL.createObjectURL = () => "blob:test";
+  g.URL.revokeObjectURL = () => {};
+  try { click(b, "ytExportBtn"); } finally { g.Blob = saved.Blob; g.URL.createObjectURL = saved.create; g.URL.revokeObjectURL = saved.revoke; }
+  assert.ok(text !== null, "the export built no file");
+  return text as string;
+}
+// The CSV header minus the leading columns, " value" suffix removed: comparable to table labels.
+function csvModelLabels(csv: string, lead: number): string[] {
+  assert.equal(csv.charCodeAt(0), 0xfeff, "BOM");
+  return (csv.slice(1).split("\r\n")[0] as string).split(",").slice(lead).map((l) => l.replace(/ value$/, ""));
+}
+
+test("v0.6.0 power law: the table follows the chips at once, Trend after 50%, and the CSV equals the table", async () => {
+  const b = await boot({ model: "powerLaw" });
+  assert.equal(modeOf(b), "powerLaw");
+  const plHead = (): string[] => headLabels(b, "ytHeadPrice");
+  assert.deepEqual(plHead(), ["Year", "Actual close", "2.5%", "16.5%", "Trend", "83.5%", "97.5%"], "default chips");
+  assert.equal(tdCount(yearRow(b, 2030)), 7);
+  assert.deepEqual(csvModelLabels(exportCsv(b), 2), plHead().slice(2), "CSV = table (default chips)");
+  // switch on 50% and 99.99%, switch off 2.5%: no reload, the table changes at once
+  click(b, "lg_p50"); click(b, "lg_p9999"); click(b, "lg_p025");
+  assert.deepEqual(plHead(), ["Year", "Actual close", "16.5%", "50%", "Trend", "83.5%", "97.5%", "99.99%"]);
+  assert.equal(tdCount(yearRow(b, 2030)), 8);
+  const csv = exportCsv(b);
+  assert.deepEqual(csvModelLabels(csv, 2), plHead().slice(2), "CSV = table after toggles");
+  // the CSV values sit in the same order as the table's cells
+  const r2030 = (csv.slice(1).split("\r\n").find((l) => l.startsWith("2030,")) as string).split(",");
+  const tdVals = [...yearRow(b, 2030).matchAll(/<td[^>]*>\$([0-9.e+-]+)<\/td>/g)].map((m) => Number(m[1]));
+  assert.equal(tdVals.length, 6);
+  tdVals.forEach((v, i) => assert.ok(Math.abs(Number(r2030[i + 2]) - v) <= 0.005 + 1e-9 * v, "column " + i + ": " + r2030[i + 2] + " vs " + v));
+  // the table is ascending left to right (this fixture puts its 50% offset at 0, on the trend)
+  for (let i = 1; i < tdVals.length; i++) assert.ok((tdVals[i - 1] as number) <= (tdVals[i] as number), "not ascending: " + tdVals.join(" "));
+  // the chip state is saved, so a reload shows the same columns
+  const r = await boot({ model: "powerLaw", storage: b.store });
+  assert.deepEqual(headLabels(r, "ytHeadPrice"), plHead(), "after a reload");
+});
+
+test("v0.6.0 power law: My holdings mode follows the chips too; nothing selected leaves Year / Actual / Trend", async () => {
+  const b = await boot({ model: "powerLaw" });
+  click(b, "ytMode_holdings"); await b.flush();
+  assert.equal(b.el("ytHeadHoldings").style.display, "");
+  assert.deepEqual(headLabels(b, "ytHeadHoldings"), ["Year", "BTC", "Actual value", "2.5%", "16.5%", "Trend", "83.5%", "97.5%"]);
+  click(b, "lg_p0001");
+  assert.deepEqual(headLabels(b, "ytHeadHoldings"), ["Year", "BTC", "Actual value", "0.01%", "2.5%", "16.5%", "Trend", "83.5%", "97.5%"]);
+  assert.equal(tdCount(yearRow(b, 2030)), 9, "Year | BTC | Actual value | six model columns");
+  const hcsv = exportCsv(b);
+  assert.equal((hcsv.slice(1).split("\r\n")[0] as string), "Year,BTC held,Actual value,0.01% value,2.5% value,16.5% value,Trend value,83.5% value,97.5% value");
+  // every chip off: Trend only, in both modes, in the table and the CSV
+  for (const k of ["p0001", "p025", "p165", "p835", "p975"]) click(b, "lg_" + k);
+  assert.deepEqual(headLabels(b, "ytHeadHoldings"), ["Year", "BTC", "Actual value", "Trend"]);
+  assert.equal(tdCount(yearRow(b, 2030)), 4);
+  assert.equal((exportCsv(b).slice(1).split("\r\n")[0] as string), "Year,BTC held,Actual value,Trend value");
+  click(b, "ytMode_price"); await b.flush();
+  assert.deepEqual(headLabels(b, "ytHeadPrice"), ["Year", "Actual close", "Trend"]);
+  assert.equal(tdCount(yearRow(b, 2030)), 3);
+  assert.equal((exportCsv(b).slice(1).split("\r\n")[0] as string), "Year,Actual close,Trend");
+});
+
+test("v0.6.0 Published power law: the trend only, whatever the chips; the CSV says Published trend", async () => {
+  const PL_ALL_STORE = { "bpl.prefs.v1": JSON.stringify({ bands: PL_ALL }) };
+  const b = await boot({ model: "powerLaw", fitSource: "published", storage: PL_ALL_STORE });
+  assert.equal(valuesOf(b), "published");
+  assert.deepEqual(headLabels(b, "ytHeadPubPrice"), ["Year", "Actual close", "Trend"]);
+  assert.equal(tdCount(yearRow(b, 2030)), 3);
+  assert.equal((exportCsv(b).slice(1).split("\r\n")[0] as string), "Year,Actual close,Published trend");
+  // back to Live: every chip is on, so every line is a column
+  click(b, "values_live"); await b.flush();
+  assert.deepEqual(headLabels(b, "ytHeadPrice").slice(2), ["0.01%", "0.5%", "2.5%", "10%", "16.5%", "25%", "50%", "Trend", "75%", "83.5%", "90%", "97.5%", "99.5%", "99.99%"]);
+});
+
+test("v0.6.0 Refraction: chips drive the year-end table, the percentile table and the CSV; Stress and Record low first", async () => {
+  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04 });
+  assert.equal(modeOf(b), "refraction");
+  const head = (): string[] => headLabels(b, "ytHeadRfPrice");
+  const ptNames = (): string[] => ptRows(b).map((r) => (/<span class="pt-line-in">.*?<\/span>([^<]*)/.exec(r)?.[1] ?? "").trim());
+  assert.deepEqual(head(), ["Year", "Actual close", "Stress", "Record low", "0.1%", "5%", "50%", "95%", "99.9%"], "default chips");
+  assert.deepEqual(ptNames(), ["99.9%", "95%", "50%", "5%", "0.1%", "Record low", "Stress"], "percentile table: highest at the top, Stress at the bottom");
+  assert.deepEqual(csvModelLabels(exportCsv(b), 4), head().slice(2), "CSV = table (default chips)");
+  // toggles re-render both tables at once
+  click(b, "lg_rstress"); click(b, "lg_r75"); click(b, "lg_r01");
+  assert.deepEqual(head(), ["Year", "Actual close", "Record low", "5%", "50%", "75%", "95%", "99.9%"]);
+  assert.deepEqual(ptNames(), ["99.9%", "95%", "75%", "50%", "5%", "Record low"]);
+  assert.ok(ptRows(b)[5]!.includes("pt-extra-first"), "the rule above the first extra row stays");
+  const csv = exportCsv(b);
+  assert.equal(csv.slice(1).split("\r\n")[0], "Year,Actual close,Block height,Height estimated,Record low,5%,50%,75%,95%,99.9%");
+  assert.equal(tdCount(yearRow(b, 2030)), 2 + 6);
+  // holdings mode: the same columns, "value" suffix in the CSV
+  click(b, "ytMode_holdings"); await b.flush();
+  assert.deepEqual(headLabels(b, "ytHeadRfHoldings"), ["Year", "BTC", "Actual value", "Record low", "5%", "50%", "75%", "95%", "99.9%"]);
+  assert.equal(exportCsv(b).slice(1).split("\r\n")[0], "Year,BTC held,Actual value,Block height,Height estimated,Record low value,5% value,50% value,75% value,95% value,99.9% value");
+  click(b, "lg_rstress");
+  assert.deepEqual(headLabels(b, "ytHeadRfHoldings").slice(3, 5), ["Stress", "Record low"], "holdings mode re-renders on a chip too");
+  click(b, "ytMode_price"); await b.flush();
+  // a reload keeps the chips
+  const r = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04, storage: b.store });
+  assert.deepEqual(headLabels(r, "ytHeadRfPrice"), head(), "after a reload");
+  assert.deepEqual(ptRows(r), ptRows(b), "percentile table after a reload");
+});
+
+test("v0.6.0 Refraction: nothing selected leaves the leading columns only, and the percentile table says so", async () => {
+  const none = Object.fromEntries(Object.keys(RF_ALL).map((k) => [k, false]));
+  const b = await boot({ model: "refraction", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04, storage: { "bpl.rfprefs.v1": JSON.stringify({ lines: none }) } });
+  assert.deepEqual(headLabels(b, "ytHeadRfPrice"), ["Year", "Actual close"]);
+  assert.equal(tdCount(yearRow(b, 2030)), 2);
+  assert.equal(exportCsv(b).slice(1).split("\r\n")[0], "Year,Actual close,Block height,Height estimated");
+  const rows = ptRows(b);
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0]!.includes("No lines selected") && rows[0]!.includes('colspan="5"'), rows[0]);
+  click(b, "ytMode_holdings"); await b.flush();
+  assert.deepEqual(headLabels(b, "ytHeadRfHoldings"), ["Year", "BTC", "Actual value"]);
+  assert.equal(tdCount(yearRow(b, 2030)), 3);
+  assert.equal(exportCsv(b).slice(1).split("\r\n")[0], "Year,BTC held,Actual value,Block height,Height estimated");
+  // one chip back on: the column and the row return at once
+  click(b, "lg_r50");
+  assert.deepEqual(headLabels(b, "ytHeadRfHoldings"), ["Year", "BTC", "Actual value", "50%"]);
+  assert.equal(ptRows(b).length, 1);
+  assert.ok(ptRows(b)[0]!.includes("pt-fair"));
+});
+
+test("v0.6.0 Published Refraction: Record low / Stress chips on still give no such column or row", async () => {
+  const b = await boot({ model: "refraction", fitSource: "published", rfRecord: RF_RECORD_V04, statusRf: STATUS_RF_V04 });
+  assert.equal(valuesOf(b), "published");
+  assert.deepEqual(headLabels(b, "ytHeadRfPrice"), ["Year", "Actual close", "0.1%", "5%", "50%", "95%", "99.9%"]);
+  assert.equal(exportCsv(b).slice(1).split("\r\n")[0], "Year,Actual close,Block height,Height estimated,0.1%,5%,50%,95%,99.9%");
+  assert.ok(!b.el("pctTableRows").innerHTML.includes("Record low") && !b.el("pctTableRows").innerHTML.includes("Stress"));
+  click(b, "lg_r1");
+  assert.deepEqual(headLabels(b, "ytHeadRfPrice").slice(2), ["0.1%", "1%", "5%", "50%", "95%", "99.9%"]);
+  assert.equal(ptRows(b).length, 6);
+});
+
+// (Band fill, tgBands, only switches the zone fill between lines - it hides no line,
+// and its handler needs the chart engine this harness does not load; More bands only
+// shows or hides the second row of chips, whose lines keep their state.)
+test("v0.6.0: the More bands expander hides no line, so the tables stay on the chip rule", async () => {
+  const b = await boot({ model: "refraction" });
+  const before = headLabels(b, "ytHeadRfPrice");
+  click(b, "moreBandsToggle"); click(b, "moreBandsToggle");
+  click(b, "moreBandsToggle");
+  assert.deepEqual(headLabels(b, "ytHeadRfPrice"), before, "More bands changes no column");
+  const p = await boot({ model: "powerLaw" });
+  const pb = headLabels(p, "ytHeadPrice");
+  click(p, "moreBandsToggle");
+  assert.deepEqual(headLabels(p, "ytHeadPrice"), pb);
+});
+
+test("v0.6.0 help: the tables and the exports follow the chips", async () => {
+  const b = await boot({ model: "refraction" });
+  const help = b.app.help as (k: string) => string | string[];
+  const rfY = (help("yearEndTable") as string[]).join(" ");
+  assert.match(rfY, /Export CSV downloads exactly the columns shown/);
+  assert.match(rfY, /Stress and Record low come first/);
+  assert.ok(!rfY.includes("not just the columns shown"));
+  assert.match((help("pctTable") as string[]).join(" "), /whose legend chips are switched on, highest at the top/);
+  const p = await boot({ model: "powerLaw" });
+  const plY = ((p.app.help as (k: string) => string[])("yearEndTable")).join(" ");
+  assert.match(plY, /the trend placed where its value falls among them on the fit's last data date/);
+  assert.ok(!plY.includes("not just the columns shown"));
+});
+

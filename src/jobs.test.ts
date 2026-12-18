@@ -18,6 +18,8 @@ import { defaultSettings } from './settings.js';
 import type { FitRecord, Settings } from './types.js';
 import { createMockSources, SourceRegistry, type PriceSource } from './sources/types.js';
 import { SpotAggregator } from './spot.js';
+import { computeEma10050 } from './ema10050.js';
+import { buildEmaSample, emaParams } from './ema10050View.js';
 
 function delay(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -574,8 +576,11 @@ test('R4 (job): a hanging height fetch cannot hold up the refit past the cap; th
 });
 
 test('R5: startupJobKind — initial sync, the upgrade refit, or nothing', () => {
-  const rec = (withRefraction: boolean, withTrends = true) =>
-    ({ fittedAt: 'x', refraction: withRefraction ? ({} as never) : undefined, trends: withTrends ? ({} as never) : undefined }) as unknown as FitRecord;
+  const rec = (withRefraction: boolean, withTrends = true, withEma = true) =>
+    ({
+      fittedAt: 'x', refraction: withRefraction ? ({} as never) : undefined, trends: withTrends ? ({} as never) : undefined,
+      ema10050: withEma ? ({} as never) : undefined,
+    }) as unknown as FitRecord;
   assert.equal(startupJobKind(0, rec(true), 10), 'initial-sync'); // no prices
   assert.equal(startupJobKind(5000, null, 10), 'initial-sync'); // no model
   assert.equal(startupJobKind(5000, rec(false), 0), 'refit'); // upgrade: model without Refraction, no heights
@@ -587,6 +592,12 @@ test('R5: startupJobKind — initial sync, the upgrade refit, or nothing', () =>
   assert.equal(startupJobKind(5000, rec(false, false), 6000), 'refit');
   assert.equal(startupJobKind(5000, rec(true, false), 0), null); // no heights yet: trends could not be fitted
   assert.equal(startupJobKind(5000, rec(false, false), 0), 'refit'); // the v0.2.0 rule still applies
+  // v0.6.0: a model without the 100/50 block -> one refit at boot, heights or not
+  assert.equal(startupJobKind(5000, rec(true, true, false), 6000), 'refit'); // upgrade from v0.5.0
+  assert.equal(startupJobKind(5000, rec(true, true, false), 0), 'refit');
+  assert.equal(startupJobKind(5000, rec(true, false, false), 0), 'refit');
+  assert.equal(startupJobKind(5000, rec(false, true, false), 6000), 'refit');
+  assert.equal(startupJobKind(5000, rec(true, true, true), 6000), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -633,4 +644,61 @@ test('v0.4.0: a failing stress test never fails the fit; stress is null and one 
   assert.ok(r.recordLow);
   assert.equal(events.list().filter((e) => /refraction stress test failed \(stress line omitted\): boom/.test(e.msg)).length, 1);
   assert.equal(events.list().filter((e) => /refraction fit failed/.test(e.msg)).length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// v0.6.0: the 100/50 block on the refit record
+// ---------------------------------------------------------------------------
+
+test('v0.6.0 (MOCK): the refit stores a compact 100/50 block computed on the Refraction sample', async () => {
+  const { runner, modelStore, heightStore, events } = buildWithHeights();
+  await runToCompletion(runner);
+  assert.equal(runner.last()!.state, 'done', runner.last()!.error ?? '');
+  const rec = modelStore.current()!;
+  const e = rec.ema10050!;
+  assert.ok(e, 'ema10050 block missing');
+  // the same closes the Refraction fit used, recomputed independently
+  const sample = buildEmaSample(heightStore, () => [])!;
+  assert.equal(e.priceSeries, sample.priceSeries);
+  assert.equal(e.priceSeries, rec.refraction!.priceSeries);
+  const want = computeEma10050(sample.sample);
+  assert.deepEqual({ ...e, fitMs: 0 }, { ...want, params: emaParams(), priceSeries: sample.priceSeries, fitMs: 0 });
+  assert.equal(e.lastDate, rec.refraction!.dataEnd);
+  assert.ok(e.fitMs >= 0 && e.fitMs < 5000);
+  // compact: no daily series, well under 3 KB
+  const bytes = Buffer.byteLength(JSON.stringify(e));
+  assert.ok(bytes < 3000, `ema10050 block is ${bytes} bytes`);
+  assert.ok(!('series' in (e as unknown as Record<string, unknown>)));
+  assert.ok(events.list().some((x) => / 100\/50 EMA \d+ on \d{4}-\d{2}-\d{2} \((coinmetrics|canonical), \d+ ms\)/.test(x.msg)));
+});
+
+test('v0.6.0: without a height store the 100/50 block is computed on the app series (canonical)', async () => {
+  const { runner, modelStore, priceStore } = build();
+  await runToCompletion(runner);
+  assert.equal(runner.last()!.state, 'done', runner.last()!.error ?? '');
+  const e = modelStore.current()!.ema10050!;
+  assert.ok(e);
+  assert.equal(e.priceSeries, 'canonical');
+  const series = priceStore.series();
+  assert.equal(e.lastDate, series[series.length - 1]!.date, 'completed closes only: no provisional spot');
+  assert.equal(e.points, series.length);
+});
+
+test('v0.6.0: a failing 100/50 computation never fails the refit; one event, the other fits intact', async () => {
+  const { runner, modelStore, priceStore } = build();
+  const real = priceStore.series.bind(priceStore);
+  // only the 100/50 path sees a malformed close (it is the last reader of the series in the fit step)
+  let calls = 0;
+  priceStore.series = () => {
+    const arr = real();
+    calls++;
+    return calls >= 2 ? [...arr, { date: arr[arr.length - 1]!.date, usd: 1 }] : arr;
+  };
+  const events = (runner as unknown as { deps: { events: EventLog } }).deps.events;
+  await runToCompletion(runner);
+  assert.equal(runner.last()!.state, 'done', runner.last()!.error ?? '');
+  const rec = modelStore.current()!;
+  assert.ok(rec && rec.n > 0, 'the power-law record is still written');
+  assert.equal(rec.ema10050, undefined);
+  assert.equal(events.list().filter((x) => /^100\/50 model failed \(100\/50 omitted\): duplicate date/.test(x.msg)).length, 1);
 });

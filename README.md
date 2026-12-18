@@ -26,7 +26,11 @@ see [Record low and stress lines](#record-low-and-stress-lines). Since v0.5.0 a 
 six power trends of price and market cap on a calendar clock and a block-height clock, with a fit-statistics
 table and a projections table, after Porkopolis Economics' power trend page (an independent re-implementation);
 see [Trends](#trends). With Values set to Published, the power law now shows Porkopolis Economics' calendar
-price trend; it replaces the set shown by v0.3.0 and v0.4.0.
+price trend; it replaces the set shown by v0.3.0 and v0.4.0. Since v0.6.0 a fourth mode, **100/50**, shows Plan
+C's Bitcoin 100/50 Model: the 100-week moving average of the weekly close, the line 50% below it, how often
+price has closed above, below and far below it, and a table of the bear-market lows; see [100/50](#10050).
+Also since v0.6.0 the year-end tables and every CSV export carry exactly the lines whose legend chips are
+switched on, ordered from low to high.
 
 ## The model
 
@@ -112,15 +116,27 @@ double-click resets to the default view; a single-finger drag on touch devices p
 a pan, so double-clicking still works reliably and panning never eats an accidental small movement.
 
 Alongside the chart, a collapsible **year-end model table** lists every calendar year from 2010 through the
-configured projection end year. Its columns are fixed - **Year | Actual close | 0.01% | 2.5% | 16.5% | Trend
-| 83.5% | 97.5%** - regardless of which lines the chart legend currently shows: the actual stored closing
-price where one exists (the current year is marked as still in progress), next to the current fit's floor
-rail, its default percentile lines and its trend at that year's December 31st. All of it is computed
-client-side from the same `(a, n, bandOffsets)` - or, in `quantileRegression` mode, the same rearranged band
-lines - that the chart uses, so the whole table shifts in step with every refit. The leading **0.01%** column
+configured projection end year. Since v0.6.0 its columns **follow the chart legend**: after **Year | Actual
+close** come exactly the percentile lines whose legend chips are switched on (and that the current fit
+has), sorted from lowest to highest, with **Trend** - which has no chip and is always drawn - placed **by
+value**: every listed line and the trend are evaluated on the fit's last data date and Trend goes where it
+falls (after a line worth the same, on a tie). The order is set by the values on that one date: in the
+full-sample and point-in-time band modes every line runs parallel to the trend, so every row reads low to high,
+but in the quantile-regression band mode each line has its own slope, so in later projection years the trend
+can cross a neighbouring line, so those rows are not strictly low to high. With
+the default chips that is **Year | Actual close | 2.5% | 16.5% | Trend |
+83.5% | 97.5%**; switching on, say, 0.01% and 50% gives **... | 0.01% | 2.5% | 16.5% | 50% | Trend | 83.5% |
+97.5%** (Trend after 50% because the median sits at or below the trend on that date; a median above it
+puts Trend before 50%), and with every chip off the table is **Year | Actual close | Trend**. Toggling a chip re-renders the
+table at once, and because the chip state is saved in the browser the same columns come back after a reload.
+The "More bands" expander and the band-fill toggle hide no line, so they do not change the columns. Each row
+shows the actual stored closing price where one exists (the current year is marked as still in progress),
+next to the selected lines and the trend at that year's December 31st. All of it is computed client-side
+from the same `(a, n, bandOffsets)` - or, in `quantileRegression` mode, the same rearranged band lines - that
+the chart uses, so the whole table shifts in step with every refit. The **0.01%** line (under "More bands")
 is the model's floor rail: the level only a couple of days in Bitcoin's whole history have ever closed below.
-A model fitted before that line existed (any record written by a version earlier than 0.1.7) simply shows a
-dash in that column until the next refit. Years past ~2040 are muted in the table for the same
+A line a model does not carry (for example the 0.01% line in a record written before v0.1.7) is not a
+column, even with its chip on, until the next refit supplies it. Years past ~2040 are muted in the table for the same
 validity-horizon reason the chart hatches them. The main chart itself is bigger by default (a
 viewport-responsive height and a wider page container on large screens) to give the fuller band fan room to
 breathe.
@@ -147,9 +163,10 @@ tinting is identical between the two views. Future years are never tinted.
 
 An **Export CSV** button in the table header downloads the whole table as an Excel-ready CSV, generated
 entirely in your browser (no server round-trip): UTF-8 with a byte-order mark and CRLF line endings, named
-`btc-powerlaw-year-end_<fit date>.csv`. The export is a *superset* of the on-screen columns - it includes
-**every** percentile line present in the current fit (0.01% through 99.99%), not just the default four, with
-`Trend` as the last column. Values are raw numbers with no currency symbols or thousand separators (prices to
+`btc-powerlaw-year-end_<fit date>.csv`. Since v0.6.0 the export carries **exactly the table's columns, in the
+same order** - Year, [BTC held], Actual close or value, then the lines whose chips are on, lowest to highest,
+with `Trend` placed by value as in the table (before v0.6.0 it carried every percentile line with `Trend` last).
+To export every line, switch every chip on. Values are raw numbers with no currency symbols or thousand separators (prices to
 two decimals, BTC amounts to up to eight), so they drop straight into a spreadsheet; in **My holdings** mode
 it exports your per-year BTC amounts and their values instead of prices.
 
@@ -222,7 +239,7 @@ dashboard says which series was used. The two series differ slightly, and the di
 November 2026 the fallback measured 0.3% below his 50th-percentile line, 1.4% above his 0.1th, and 4.7% below
 his 99.9th - so the fallback is fine for the middle of the fan and moves the top line by several percent.
 
-**Switching models.** Use the **Model: Power law | Refraction | Trends** pills at the start of the chart's control
+**Switching models.** Use the **Model: Power law | Refraction | Trends | 100/50** pills at the start of the chart's control
 row, or the **Model** select in the Settings drawer; both read and write the same server-side `model`
 setting, so the choice follows you across devices. Changing it never triggers a refit - all models are
 fitted on every refit. If there is no Refraction fit yet (for example, too few usable closes or no height
@@ -242,13 +259,18 @@ Refraction mode the whole page follows the switch:
   (live chain tip, or estimated at +144 blocks per day), and Next auto-refit. The same numbers are in
   `/api/status.refraction`, together with `staleDays` and `lastClose` (the last daily close, its exact
   percentile and the fair value at that close).
-- **Percentile table** (new, directly under the chart, Refraction mode only): the nine lines for today, one
+- **Percentile table** (new, directly under the chart, Refraction mode only): the lines whose legend chips
+  are switched on (since v0.6.0; highest at the top, Record low and Stress at the bottom) for today, one
   year, three years and five years out, headed by the last daily close, its percentile and the fair value
   at that close. "Today" is evaluated at the current block height; each horizon adds
   144 blocks per calendar day to the same date that many years later.
-- **Year-end table:** columns Year | Actual close | 0.1% | 5% | 50% | 75% | 95% | 99.9%, each at 31 December,
-  with the same "My holdings" mode. **Export CSV** writes Year, Actual close, Block height, Height estimated
-  and then every ladder line, named `btc-refraction-year-end_<fit date>.csv`; the power-law CSV is unchanged.
+- **Year-end table:** Year | Actual close, then (since v0.6.0) exactly the lines whose legend chips are
+  switched on, lowest to highest - Stress, Record low, then 0.1% | 1% | 5% | 15% | 25% | 50% | 75% | 95% |
+  99.9% - each at 31 December, with the same "My holdings" mode; with the default chips that is Year | Actual
+  close | Stress | Record low | 0.1% | 5% | 50% | 95% | 99.9%, and with no chip on only the leading columns
+  remain. Toggling a chip re-renders the year-end and percentile tables at once. **Export CSV** writes Year,
+  Actual close, Block height, Height estimated and then exactly the table's line columns in the same order,
+  named `btc-refraction-year-end_<fit date>.csv`.
 - **Milestones:** fair value on 1 January 2030, 2035, 2040 and 2045, and the date the fair-value line crosses
   $1M. The power-law falsifiability chips are replaced by two taken from the author's own stated break
   conditions: "above the 0.1% floor" (spot at or above the floor line) and "no month below the floor" (fewer
@@ -300,9 +322,10 @@ $53,384; the record low is $42,871 (set by the 2026-12-05 close of $42,835); the
 2015-04-13). These numbers move at every refit.
 
 **Where they appear.** On the chart as two muted lines - Record low dashed, Stress dotted - with their own
-legend toggles; as the last two rows of the percentile table; as the last two columns of the year-end table and of
-its CSV export (`Record low`, `Stress`, or `... value` in My holdings mode), so every existing column keeps
-its position; and as two readouts under the floor. Over the API they are additive:
+legend toggles; as the last two rows of the percentile table; as the first two line columns of the year-end
+table and of its CSV export (`Stress`, `Record low`, or `... value` in My holdings mode; since v0.6.0, in the
+low-to-high order - they were the last two columns in v0.4.0 and v0.5.0), when their chips are on; and as two
+readouts under the floor. Over the API they are additive:
 `/api/model.refraction.recordLow` (`offset`, `date`, `usd`) and `.stress` (`offset`, `margin`,
 `minShortfall`, `checkpointDate`, `worstDate`, `worstUsd`, `checkpoints`, `spacingDays`, `horizonDays`,
 `minTrainingDays`; `null` when no checkpoint is usable), and in `/api/status.refraction` the same two blocks
@@ -444,6 +467,99 @@ fit supplies the dates and heights), and `/api/status.published.trends` the Publ
 reference used to validate the engine is `scripts/reference/trends_reference.py`; its fixture-era output is
 generated into `src/fixtures/trendsGolden.ts` by `scripts/gen_trends_golden_ts.py`.
 
+## 100/50
+
+Since v0.6.0 the **100/50** pill shows the **Bitcoin 100/50 Model** that Plan C
+([@TheRealPlanC](https://x.com/TheRealPlanC)) published on 18 December 2026: the 100-week exponential moving
+average (EMA) of the weekly close and a line 50% below it. This is an independent re-implementation; the app
+is not affiliated with, endorsed by, or reviewed by Plan C. Nothing is fitted and nothing is published: both
+lines and every statistic are computed from daily closes at each refit, so the **Values** switch does not
+apply here (its Published pill is disabled in this view, with the reason on hover; a saved Published choice
+keeps applying to the other three models).
+
+**Definition** (pinned so that it reproduces every number he published that day; `src/ema10050.ts` holds every
+constant in one place).
+
+- Input: one USD close per UTC calendar day. No block heights or other data.
+- Weekly close = the close of each **Sunday** (weeks run Monday to Sunday, as on TradingView).
+- Weekly EMA: `alpha = 2 / (100 + 1)`; `W0` = the first Sunday close in the history (2010-07-18 for Coin
+  Metrics), then `Wk = alpha x Ck + (1 - alpha) x W(k-1)`, over the whole history.
+- The daily value is the live value of the unfinished weekly bar: `E(d) = alpha x close(d) + (1 - alpha) x W(last
+  Sunday strictly before d)`; on a Sunday it equals that week's `W`. Days before the first Sunday have no value.
+  (A week whose Sunday is missing from the data is closed by its last available day.)
+- Lower line = `0.5 x E(d)`. Deviation = `close / E - 1`; "below by more than X%" means deviation `< -X` (strict).
+- Statistics sample: daily closes from **2013-12-01** to the last close - share above / below the EMA (a close
+  exactly on it counts as below), closes below the 50% line (count and dates), closes further below the EMA
+  than the last close (count and share).
+- Cycle table: windows of **two calendar years every four years from 2014** - 2014-15, 2018-19, 2022-23,
+  2026-27, then 2030-31 and so on. The window holding the last close is cut there and marked in progress;
+  windows without data are omitted. Each row: the deepest close relative to the EMA and its date (the row is
+  named after that month, e.g. "Jan 2015"), and the number of daily closes more than 20 / 30 / 40 / 50% below
+  the EMA.
+
+**Two choices are the app's.** His numbers do not fully pin down the statistics start (any start from
+2013-11-18 to 2013-12-05 gives his 73.5%; the literal "13 years" back from 17 Dec 2026 would give 73.4%) or the
+cycle windows (other windows around the same lows, such as "the low plus or minus a year", give the same
+table; halving-to-halving windows do not, because they pull the March 2020 crash into the 2018 row). The
+app uses 2013-12-01 and the calendar windows above, which are simple and carry on unchanged for later cycles.
+
+**Reproduction.** On Coin Metrics `PriceUSD` daily closes through 17 December 2026 the app gives: EMA $76,024,
+50% line $38,012, close $44,877, -41.0% vs the EMA; 73.5% / 26.5% of 4,765 closes above / below; one close below
+the 50% line (2015-01-14); 95 closes (2.0%) further below than the last; deepest closes -51.9% (2015-01-14),
+-44.9% (2018-12-15), -48.3% (2022-11-09), -44.5% (2026-12-05); days below by more than 20/30/40/50%: 216/71/7/1,
+133/79/9/0, 240/205/94/0, 86/15/6/0 - all as he published. That check runs on a Coin Metrics extract that is not
+in the repository (its terms do not allow redistribution); the committed golden test
+(`src/fixtures/ema10050Golden.ts`) instead checks the engine against the Python reference
+(`scripts/reference/ema10050_reference.py`, standard library only) on the app's bundled blockchain.info fixture,
+regenerated with `python3 -I scripts/gen_ema10050_golden_ts.py src/fixtures/history.ts src/fixtures/ema10050Golden.ts`.
+
+**Data.** The values use the same closes as the Refraction and Trends fits: Coin Metrics daily closes, his
+series, when usable; otherwise the app's own daily series (block heights are not needed). The dashboard says
+which was used. The fallback is a daily average from blockchain.info, not a close, so the results show small differences: on
+the bundled fixture through 2026-07-10 the EMA is about $113 from the Coin Metrics value (79,856 vs 79,969), the
+share above the EMA 0.13 points (75.03% vs 74.90%), the count of closes further below than the last differs (625
+vs 653), and the lows land a day later (2015-01-15, 2018-12-16, 2022-11-10). The cycle table and the dates of the
+lows can differ by a few days from Plan C's. A failure is logged once in Activity and never fails the refit or the other models. A model
+saved by an earlier version has no 100/50 block: the pill says so until the refit that the app starts on its
+own shortly after it boots.
+
+**Dashboard.**
+
+- **Chart:** the daily close the EMA was computed on (green), the 100-week EMA (red), the 50% line (blue) and a
+  light red fill between them (the **Band fill** toggle). Range, Date / Log-days, Log / Linear, halving markers
+  and the tooltip (close, distance from the EMA, both lines) work as in the other modes. The lines stop at the
+  last close, so the chart ends a few months after it instead of at the projection end year. The **oscillator**
+  shows close / EMA with guides at -20, -30, -40 and -50% (its top is capped at +100%; the 2010-13 closes that ran
+  higher leave the top edge).
+- **Readouts:** the 100-week EMA, the 50% line, the last close and its date, the close vs the EMA, the shares
+  above / below with the sample dates, the closes further below than the last one, and the closes below the
+  50% line. The big numbers are at the **last daily close** - the figures Plan C quotes; the sub-lines add
+  today's **live** value, `alpha x spot + (1 - alpha) x W(last Sunday)`, and the live spot's distance from it.
+- **Cycle lows:** the table above, the window in progress marked, with **Export CSV**
+  (`btc-100-50-cycles_<last close>.csv`: window dates, the deepest close's date, close and EMA, every count).
+- **Year-end table:** Year, [BTC held], Actual close / value, then **50% below** and **100-week EMA** - low to high,
+  each only while its legend chip is on, like the other modes' tables. One row per year at its last close (31
+  December, or the latest close for the year in progress), **past and current years only**: an EMA of future
+  prices cannot be computed, so there are no projection rows. Export CSV (`btc-100-50-year-end_<last close>.csv`)
+  carries the same columns with the usual BOM, CRLF and two-decimal prices; My holdings mode works as elsewhere.
+- **Export daily CSV** (in the legend): date, close, the chip-on lines, and the distance from the EMA in percent
+  (`btc-100-50-daily_<last close>.csv`).
+
+The statistics are in-sample history - counts of what price has done - not a forecast, and not financial advice.
+
+**API.** `/api/model.ema10050` (additive) is the stored block: `params` (span, `alpha`, lower fraction, week
+close, thresholds, sample start, cycle rule), `firstDate`, `lastDate`, `points`, `firstEmaDate`, `lastWeek` (the
+newest weekly close and its `W`), `stats` (`asOf` with `close`, `ema`, `lower`, `deviation`; `sample`; `above`,
+`below`, `pctAbove`, `pctBelow`; `belowLower` with `count` and up to ten `dates`; `furtherBelow` with `count` and
+`pct`), `cycles` (`label`, `start`, `end`, `to`, `inProgress`, `days`, `deepest`, `daysBelow`), `priceSeries` and
+`fitMs`. It adds about 1.8 KB to each record of `model.json` and never holds the daily series.
+`/api/status.ema10050` (additive) has today's `date`, the `lastClose` values, `staleDays`, the `spot` and the
+live `emaNow`, `lowerNow` and `deviationNowPct` (null without a spot, or when the last Sunday's close is not in the
+block). **`GET /api/ema10050`** (new) serves the daily series of the current block - `priceSeries`, `start`, `end`,
+`count` and the parallel arrays `dates`, `closes`, `ema` (null before the first Sunday) - recomputed from the
+stored closes it was computed on, through the block's last date, and cached in memory until those closes
+change; 404 until a block exists.
+
 ## Live and published values
 
 A **Values: Live refit | Published** switch sits next to the Model switch above the chart, and the same
@@ -453,7 +569,9 @@ never starts a refit, and the live refit keeps running on its schedule whichever
 a chip on the page says "published values - not refit", and the CSV exports carry "published" in their file
 names (`btc-powerlaw-year-end_published_2026-12-08.csv`, `btc-refraction-year-end_published_2026-11-24.csv`,
 `btc-trends-statistics_published_2026-12-08.csv`) instead of the fit date. If the server does not send the
-published block (an older server), the Published option is disabled and the page stays Live.
+published block (an older server), the Published option is disabled and the page stays Live. The 100/50 model
+has no published values, so in that view the Published option is disabled and the page shows the live
+computation; the saved choice still applies when you switch to another model.
 
 - **Live refit** (the default) is everything described in the rest of this README: each model fitted to the
   stored data at every refit. It never reads the published constants.
@@ -511,7 +629,7 @@ behave later.
 | Binance (`data-api.binance.vision`) | history, spot | Klines back to 2017, paginated; ticker for spot |
 | Kraken | history, spot | OHLC (interval=1440, ~720 candles / roughly 2 years); ticker for spot |
 | Coinbase | spot | Spot only |
-| Coin Metrics (community API) | block counts, daily closes | Used only by the Refraction model: daily block counts (turned into cumulative block heights) and `PriceUSD` daily closes, one request covering the whole history. The closes are the series the Refraction fit prefers; the power-law side does not use them |
+| Coin Metrics (community API) | block counts, daily closes | Used by the Refraction, Trends and 100/50 models: daily block counts (turned into cumulative block heights) and `PriceUSD` daily closes, one request covering the whole history. The closes are the series those three prefer (Plan C's series for Refraction and 100/50); the power-law side does not use them |
 | Blockstream | tip height | Chain-tip block height only |
 | mempool.space | history, spot, heights | Full historical-price series (coarser resolution); spot price. For block heights: difficulty-adjustment epochs (an independent height-versus-time cross-check), the tip height, and a block-at-time lookup used only as a diagnostic of the Coin Metrics count offset |
 | CoinGecko | spot | Spot only, last resort - only queried when the other spot sources return fewer than 2 answers |
@@ -613,8 +731,13 @@ day's finalized close to the canonical store shortly after 00:20 UTC each day.
 ## Install on Umbrel
 
 1. On your Umbrel, go to **Settings → App Store → Add a community app store**.
-2. Enter this repo's URL: `https://github.com/hmlebtc/umbrel-btc-powerlaw-model`.
+2. Enter this repo's URL: `https://github.com/hmlebtc/umbrel-btc-models`.
 3. Open the new "BTC Power Law Model App Store" and install **BTC Power Law Model**.
+
+> **Repository renamed:** this repository was renamed from `hmlebtc/umbrel-btc-powerlaw-model` to
+> `hmlebtc/umbrel-btc-models`. GitHub redirects the old URL, so an app store added with it keeps working;
+> new installs should use the URL above. The Docker image name is unchanged
+> (`ghcr.io/hmlebtc/umbrel-btc-powerlaw-model`), as are the app id, the store id and the port.
 
 > **Note for anyone running their own fork/build:** GHCR packages default to **private**. If you publish
 > your own image via the [release process](#release-process) below, go to the package's settings on
@@ -643,7 +766,7 @@ dashboard can flag exactly what didn't take.
 | Spot poll interval (minutes) | `spotPollMinutes` | `BPL_SPOT_POLL_MINUTES` | `5` (range 1-60) |
 | Projection end year | `projectionEndYear` | `BPL_PROJECTION_END_YEAR` | `2045` (range 2030-2055) |
 | Band mode | `bandMode` | `BPL_BAND_MODE` | `pointInTime` (or `fullSample`, `quantileRegression`) |
-| Model | `model` | `BPL_MODEL` | `powerLaw` (or `refraction`, `trends`) |
+| Model | `model` | `BPL_MODEL` | `powerLaw` (or `refraction`, `trends`, `ema10050`) |
 | Values | `fitSource` | `BPL_FIT_SOURCE` | `live` (or `published`) |
 | Source mode | `sourceMode` | `BPL_SOURCE_MODE` | `auto` (or `manual`) |
 | Enabled sources (manual mode only) | `enabledSources.<name>` | - | all `true`, including the two added in v0.2.0, `enabledSources.coinmetrics` and `enabledSources.blockstream` |
@@ -663,7 +786,7 @@ activity event says how to enable them in Settings; until then the Refraction fi
 price series and the height data comes from the bundled snapshot plus mempool.space.
 
 `model` chooses which model the dashboard shows; it never triggers a refit, because all of them are fitted
-every time (`trends` since v0.5.0). An older `settings.json` without `model` or without the two new source keys loads unchanged, with
+every time (`trends` since v0.5.0, `ema10050` - the 100/50 view - since v0.6.0). An older `settings.json` without `model` or without the two new source keys loads unchanged, with
 `model` defaulting to `powerLaw` and, outside manual mode, the new sources to `true`. **Band mode** applies to the power-law model
 only. No new "must stay enabled" rule was added for the new sources: if no height source is enabled or
 reachable, the Refraction model is simply unavailable and the power-law side is unaffected.
@@ -761,6 +884,13 @@ this app tries to surface these caveats rather than bury them:
   being compared, on the same sample that produced them (in sample).
 - **Trends: data start.** His price history starts on 22 May 2010, the app's Coin Metrics closes on 18 July
   2010; the first weeks matter for a log-log fit, so Live lands near his numbers, not on them.
+- **100/50: two choices are the app's.** The statistics start (2013-12-01) and the cycle windows (two calendar
+  years every four years from 2014) are not stated by Plan C; they reproduce his numbers, but other choices
+  would too, and future cycles may not fit a calendar rule. On the app's fallback series (when Coin Metrics is
+  unavailable) the lows and counts differ from his by a few days.
+- **100/50: the statistics are history.** Shares and counts of past closes say nothing certain about the next
+  cycle; as of the 17 December 2026 close the 50% line had been crossed on one day since 2013 (2015-01-14), which
+  is a record, not a floor.
 - **Refraction: the record-low and stress lines are not floors.** They record the deepest close so far and
   the worst walk-forward miss of an earlier 0.1% line; daily closes can go below both, and one episode can
   set either. See [Record low and stress lines](#record-low-and-stress-lines).

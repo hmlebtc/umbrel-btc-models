@@ -27,6 +27,7 @@ import { publishedModelBlock } from './published.js';
 import { buildPublishedStatus, publishedTrendsBlock } from './publishedView.js';
 import { buildRefractionStatus } from './refractionView.js';
 import { apiTrendsBlock, liveTrendsStatus, validTrendsRecord } from './trendsView.js';
+import { emaSeriesFor, emaStatus, validEmaRecord } from './ema10050View.js';
 import type { Scheduler } from './scheduler.js';
 import type { SettingsStore } from './settings.js';
 import type { SourceRegistry } from './sources/types.js';
@@ -39,6 +40,7 @@ import type {
   Settings,
   StatusModel,
   StatusPublished,
+  StatusEma10050,
   StatusRefraction,
   StatusTrends,
 } from './types.js';
@@ -215,6 +217,18 @@ function buildStatus(ctx: AppContext): ApiStatus {
     }
   }
 
+  // The 100/50 model now (v0.6.0): additive, omitted without a usable block, and never
+  // allowed to break the existing payload.
+  const emaRec = validEmaRecord(model?.ema10050);
+  let ema10050: StatusEma10050 | null = null;
+  if (emaRec) {
+    try {
+      ema10050 = emaStatus(emaRec, spot && spot.usd > 0 ? spot.usd : null, todayUtc(), Date.now());
+    } catch {
+      ema10050 = null;
+    }
+  }
+
   // Published constants evaluated now (v0.3.0): additive, and never allowed to break
   // the existing payload. The published trends ride on the live fit's anchor (v0.5.0).
   let published: StatusPublished | null = null;
@@ -246,6 +260,7 @@ function buildStatus(ctx: AppContext): ApiStatus {
     sources: ctx.registry.statusRows(settings),
     ...(refraction ? { refraction } : {}),
     ...(trends ? { trends } : {}),
+    ...(ema10050 ? { ema10050 } : {}),
     ...(published ? { published } : {}),
   };
 }
@@ -267,6 +282,8 @@ function buildModel(ctx: AppContext): ApiModel | null {
   } catch {
     trends = null;
   }
+  // (v0.6.0) the 100/50 block as stored (compact; its daily series is /api/ema10050)
+  const emaRec = validEmaRecord(model.ema10050);
   let pubTrends: ReturnType<typeof publishedTrendsBlock>;
   try {
     pubTrends = publishedTrendsBlock(trendsRec ? trendsRec.anchor : null);
@@ -296,6 +313,7 @@ function buildModel(ctx: AppContext): ApiModel | null {
     milestones: milestones(model.a, model.n),
     ...(model.refraction ? { refraction: model.refraction } : {}),
     ...(trends ? { trends } : {}),
+    ...(emaRec ? { ema10050: emaRec } : {}),
     published: { ...publishedModelBlock(), trends: pubTrends },
     history: ctx.modelStore.history().map((h) => ({
       fittedAt: h.fittedAt,
@@ -386,6 +404,14 @@ async function route(ctx: AppContext, req: IncomingMessage, res: ServerResponse)
   }
   if (method === 'GET' && path === '/api/prices') {
     return ok(res, buildPrices(ctx, Number(url.searchParams.get('maxPoints'))));
+  }
+  if (method === 'GET' && path === '/api/ema10050') {
+    // (v0.6.0) the daily series of the current 100/50 block, cached until the closes change
+    const rec = validEmaRecord(ctx.modelStore.current()?.ema10050);
+    if (!rec) return fail(res, 404, '100/50 model not computed yet');
+    const series = emaSeriesFor(rec, ctx.heightStore, () => ctx.priceStore.series());
+    if (!series) return fail(res, 404, '100/50 daily closes not available');
+    return ok(res, series);
   }
   if (method === 'GET' && path === '/api/heights') {
     const h = ctx.heightStore.toApi();

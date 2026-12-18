@@ -266,6 +266,12 @@ const PAGE_HEAD: string = String.raw`<!doctype html>
   .tr-csv { font-size: 12px; padding: 5px 11px; margin-left: auto; }
   #trQtyCtl .seg { white-space: nowrap; }
   .tr-ready { align-self: center; cursor: help; }
+  /* (v0.6.0) 100/50 */
+  .ema-csv { font-size: 12px; padding: 4px 10px; margin-left: 6px; }
+  .trtable tr.ema-prog th, .trtable tr.ema-prog td { background-color: rgba(247,147,26,0.07); }
+  .trtable tr.ema-prog th:first-child { background: #2a2418; }
+  .ema-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; font-size: 10.5px; font-weight: 600; color: var(--btc); border: 1px solid rgba(247,147,26,0.45); }
+  .ema-note { font-size: 12.5px; color: var(--muted); margin: 0 0 8px; }
   table.ptable { font-size: 13.5px; }
   .ptable th .th-sub { display: block; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--faint); font-size: 10.5px; margin-top: 1px; }
   .ptable .pt-line-in { display: inline-flex; align-items: center; gap: 8px; }
@@ -432,6 +438,15 @@ const PAGE_BODY: string = String.raw`</span>
       <div class="ro" id="ro_rlow_tile" style="display:none"><div class="ro-l">Record low now <button class="infobtn" type="button" data-help="rfRecordLow" aria-label="About: Record low now" aria-expanded="false">i</button></div><div class="ro-v" id="ro_rlow">&mdash;</div><div class="ro-sub" id="ro_rlow_sub"></div></div>
       <div class="ro" id="ro_rstress_tile" style="display:none"><div class="ro-l">Stress now <button class="infobtn" type="button" data-help="rfStress" aria-label="About: Stress now" aria-expanded="false">i</button></div><div class="ro-v" id="ro_rstress">&mdash;</div><div class="ro-sub" id="ro_rstress_sub"></div></div>
     </div>
+    <div class="ro-grid" id="emaReadouts" style="display:none">
+      <div class="ro"><div class="ro-l">100-week EMA <button class="infobtn" type="button" data-help="emaLine" aria-label="About: 100-week EMA" aria-expanded="false">i</button></div><div class="ro-v" id="ema_line">&mdash;</div><div class="ro-sub" id="ema_line_sub"></div></div>
+      <div class="ro"><div class="ro-l">50% below <button class="infobtn" type="button" data-help="emaHalf" aria-label="About: 50% below" aria-expanded="false">i</button></div><div class="ro-v" id="ema_half">&mdash;</div><div class="ro-sub" id="ema_half_sub"></div></div>
+      <div class="ro"><div class="ro-l">Last close <button class="infobtn" type="button" data-help="emaClose" aria-label="About: Last close" aria-expanded="false">i</button></div><div class="ro-v" id="ema_close">&mdash;</div><div class="ro-sub" id="ema_close_sub"></div></div>
+      <div class="ro"><div class="ro-l">vs 100-week EMA <button class="infobtn" type="button" data-help="emaDev" aria-label="About: vs 100-week EMA" aria-expanded="false">i</button></div><div class="ro-v" id="ema_dev">&mdash;</div><div class="ro-sub" id="ema_dev_sub"></div></div>
+      <div class="ro"><div class="ro-l">Closes above / below <button class="infobtn" type="button" data-help="emaShare" aria-label="About: Closes above and below the EMA" aria-expanded="false">i</button></div><div class="ro-v" id="ema_share">&mdash;</div><div class="ro-sub" id="ema_share_sub"></div></div>
+      <div class="ro"><div class="ro-l">Further below than last close <button class="infobtn" type="button" data-help="emaFurther" aria-label="About: Closes further below than the last close" aria-expanded="false">i</button></div><div class="ro-v" id="ema_further">&mdash;</div><div class="ro-sub" id="ema_further_sub"></div></div>
+      <div class="ro"><div class="ro-l">Below the 50% line <button class="infobtn" type="button" data-help="emaBelowHalf" aria-label="About: Closes below the 50% line" aria-expanded="false">i</button></div><div class="ro-v" id="ema_belowHalf">&mdash;</div><div class="ro-sub" id="ema_belowHalf_sub"></div></div>
+    </div>
     <div class="ro-grid" id="trReadouts" style="display:none">
       <div class="ro"><div class="ro-l">Last close <button class="infobtn" type="button" data-help="trClose" aria-label="About: Last close" aria-expanded="false">i</button></div><div class="ro-v" id="tr_close">&mdash;</div><div class="ro-sub" id="tr_close_sub"></div></div>
       <div class="ro"><div class="ro-l">Market cap <button class="infobtn" type="button" data-help="trMcap" aria-label="About: Market cap" aria-expanded="false">i</button></div><div class="ro-v" id="tr_mcap">&mdash;</div><div class="ro-sub" id="tr_mcap_sub"></div></div>
@@ -447,7 +462,7 @@ const PAGE_BODY: string = String.raw`</span>
 
   <section class="card" id="chartCard">
     <div class="card-head">
-      <h2><span id="chartTitleMain" data-rf="Refraction chart">Power law chart</span><span id="chartTitleTr" style="display:none">Power trends chart</span></h2>
+      <h2><span id="chartTitleMain" data-rf="Refraction chart">Power law chart</span><span id="chartTitleTr" style="display:none">Power trends chart</span><span id="chartTitleEma" style="display:none">100/50 chart</span></h2>
       <button class="explain-toggle" id="explainToggle" type="button" aria-expanded="false" aria-controls="explainPanel"><span class="explain-chev" id="explainChevron">&#9656;</span> What am I looking at?</button>
       <span class="hint" id="bandModeNote"></span>
     </div>
@@ -476,16 +491,27 @@ const PAGE_BODY: string = String.raw`</span>
       <p id="trExplainValues"></p>
       <p>The trends describe past data: each line is fitted to the same history it is drawn over, and the projections only extend it. They are not forecasts or targets, and not financial advice.</p>
     </div>
+    <div class="chart-explain" id="explainPanelEma" style="display:none">
+      <p>This is the Bitcoin 100/50 Model by Plan C (@TheRealPlanC), as he published it on 18 December 2026. The app is an independent re-implementation, not affiliated with him: it recomputes both lines from daily closes at every update and copies no numbers from his chart. The green line is Bitcoin's daily close.</p>
+      <p>The red line is the 100-week exponential moving average (EMA) of the weekly close. The weekly close is each Sunday's daily close (UTC). Every week the average moves 2/101 of the way from where it was toward that week's close (an EMA with a length of 100 weeks), starting from the first Sunday close in the price history. For each day the line shows what the week still open would read if it closed at that day's price - 2/101 of that day's close plus 99/101 of the average as it stood on the Sunday before - so on a Sunday it is that week's final value.</p>
+      <p>The blue line is exactly half of the red one: the '50% below' line. The light red band between them is the zone his chart shades; the Band fill button switches it off and on. A close is counted as 'below the EMA by more than 20%' when it is less than 80% of that day's EMA, and so on for 30, 40 and 50%.</p>
+      <p>The tiles and the Cycle lows table count past daily closes - in-sample history, not a forecast: the share of closes above and below the EMA, the closes below the 50% line and the closes that sat further below the EMA than the last one, all from 1 December 2013 to the last close; and for each bear-market window, the deepest close relative to the EMA and how many days closed more than 20, 30, 40 and 50% below it.</p>
+      <p>Two choices are the app's own, because his published numbers do not fully pin them down. The statistics start on 1 December 2013 (any start from 18 November to 5 December 2013 gives his 73.5%). The cycle windows are pairs of calendar years every four years from 2014 - 2014-15, 2018-19, 2022-23, 2026-27, then 2030-31 and so on - and the window that holds the last close is cut there and marked in progress; other windows around the same lows give the same table.</p>
+      <p><span id="emaExplainSource">Prices are Coin Metrics daily closes, the series Plan C uses, so the numbers match his. </span>An EMA can only be computed from prices that have happened, so the lines stop at the last close: there are no projections in this view or in its tables. The oscillator below shows the close relative to the EMA (1.0 = on it), with guides at -20, -30, -40 and -50%.</p>
+      <p>Source: Plan C (@TheRealPlanC), 2026-12-18. Not affiliated with him, and not financial advice.</p>
+    </div>
     <div class="chart-controls">
       <div class="ctl-group" id="modelCtl"><span class="ctl-label">Model</span>
         <div class="seg-group" role="group" aria-label="Model">
           <button class="seg seg-on" id="model_powerLaw" type="button" aria-pressed="true">Power law</button>
           <button class="seg" id="model_refraction" type="button" aria-pressed="false" disabled title="Loading the Refraction model&hellip;">Refraction</button>
           <button class="seg" id="model_trends" type="button" aria-pressed="false" disabled title="Loading the power trends&hellip;">Trends</button>
+          <button class="seg" id="model_ema10050" type="button" aria-pressed="false" disabled title="Loading the 100/50 model&hellip;">100/50</button>
         </div>
         <button class="infobtn" type="button" data-help="modelSwitch" aria-label="About: Model switch" aria-expanded="false">i</button>
         <span class="chip chip-warn rf-stale" id="rfStaleChip" role="status" style="display:none"></span>
         <span class="chip chip-info tr-ready" id="trNotReadyChip" role="status" style="display:none"></span>
+        <span class="chip chip-info tr-ready" id="emaNotReadyChip" role="status" style="display:none"></span>
       </div>
       <div class="ctl-group" id="trQtyCtl" style="display:none"><span class="ctl-label">Quantity</span>
         <div class="seg-group" role="group" aria-label="Quantity">
@@ -515,7 +541,7 @@ const PAGE_BODY: string = String.raw`</span>
         </div>
       </div>
       <div class="ctl-group"><span class="ctl-label">Range</span>
-        <button class="pill-btn" id="rg_full" type="button">2010&rarr;2045</button>
+        <button class="pill-btn" id="rg_full" type="button" data-ema="Full">2010&rarr;2045</button>
         <button class="pill-btn" id="rg_history" type="button">History</button>
         <button class="pill-btn" id="rg_4y" type="button">4y</button>
         <button class="pill-btn" id="rg_1y" type="button">1y</button>
@@ -556,6 +582,13 @@ const PAGE_BODY: string = String.raw`</span>
         <button class="lg-band" type="button" id="lg_trXc" data-trline="trXc" aria-pressed="true" aria-label="Toggle price x coins on the calendar clock" style="display:none"><span class="lg-sw lg-sw-dotted" style="color:#bfdbfe"></span>Price x coins, calendar</button>
         <button class="lg-band" type="button" id="lg_trXb" data-trline="trXb" aria-pressed="true" aria-label="Toggle price x coins on the blocktime clock" style="display:none"><span class="lg-sw lg-sw-dotted" style="color:#fed7aa"></span>Price x coins, blocktime</button>
       </span>
+      <span class="lg-set" id="emaLegendMain" style="display:none">
+        <span class="lg"><span class="lg-sw" style="background:#42a04c"></span>Close</span>
+        <button class="lg-band" type="button" id="lg_emaLine" data-emaline="emaLine" aria-pressed="true" aria-label="Toggle the 100-week EMA line"><span class="lg-sw" style="background:#ef4444"></span>100-week EMA</button>
+        <button class="lg-band" type="button" id="lg_emaHalf" data-emaline="emaHalf" aria-pressed="true" aria-label="Toggle the 50% below line"><span class="lg-sw" style="background:#3b82f6"></span>50% below</button>
+        <button class="btn ema-csv" id="emaDailyCsvBtn" type="button" aria-label="Export the daily 100/50 series as a CSV file">Export daily CSV</button>
+        <button class="infobtn" type="button" data-help="emaDaily" aria-label="About: Export daily CSV" aria-expanded="false">i</button>
+      </span>
       <button class="lg-more" type="button" id="moreBandsToggle" aria-expanded="false" aria-controls="moreBandsRow">More bands <span class="lg-more-chev" id="moreBandsChev">&#9662;</span></button>
       <span class="lg-more-row" id="moreBandsRow" style="display:none">
         <span class="lg-set" id="plLegendMore">
@@ -578,11 +611,11 @@ const PAGE_BODY: string = String.raw`</span>
       </span>
     </div>
     <div id="chartWrap">
-      <canvas id="chartCanvas" role="img" aria-label="Bitcoin price with power-law trend and percentile bands" data-rf-aria="Bitcoin price with the Refraction model percentile lines against block height"></canvas>
+      <canvas id="chartCanvas" role="img" aria-label="Bitcoin price with power-law trend and percentile bands" data-rf-aria="Bitcoin price with the Refraction model percentile lines against block height" data-ema-aria="Bitcoin daily close with the 100-week EMA and the line 50% below it"></canvas>
       <div class="pltip" id="chartTip"></div>
     </div>
     <div id="oscWrap">
-      <div class="osc-title" data-rf="Price / fair value oscillator (log scale)">Price / trend oscillator (log scale)</div>
+      <div class="osc-title" data-rf="Price / fair value oscillator (log scale)" data-ema="Close / 100-week EMA oscillator (log scale), guides at -20 / -30 / -40 / -50%">Price / trend oscillator (log scale)</div>
       <canvas id="oscCanvas" role="img" aria-label="Price to trend ratio oscillator" data-rf-aria="Price to fair value ratio oscillator"></canvas>
     </div>
   </section>
@@ -646,6 +679,21 @@ const PAGE_BODY: string = String.raw`</span>
     <div class="ytable-foot" id="trProjFoot"></div>
   </section>
 
+  <section class="card" id="emaCyclesCard" style="display:none">
+    <div class="card-head">
+      <h2>Cycle lows</h2>
+      <button class="infobtn" type="button" data-help="emaCycles" aria-label="About: Cycle lows" aria-expanded="false">i</button>
+      <button class="btn tr-csv" id="emaCyclesCsvBtn" type="button" aria-label="Export the cycle lows table as a CSV file">Export CSV</button>
+    </div>
+    <div class="tr-scroll">
+      <table class="trtable" id="emaCyclesTable">
+        <thead><tr id="emaCyclesHead"></tr></thead>
+        <tbody id="emaCyclesRows"></tbody>
+      </table>
+    </div>
+    <div class="ytable-foot" id="emaCyclesFoot"></div>
+  </section>
+
   <section class="card" id="milestonesCard">
     <div class="card-head"><h2>Milestones</h2><span class="hint" data-rf="fair value (50% line) at each Jan 1, plus the $1M crossing">trend value at each Jan 1, plus the $1M crossing</span></div>
     <div class="milestones">
@@ -676,13 +724,15 @@ const PAGE_BODY: string = String.raw`</span>
         <input id="ytGlobalBtc" type="number" min="0" max="21000000" step="any" inputmode="decimal" aria-label="BTC held, applies to all years">
         <span class="muted">applies to all years</span>
       </div>
+      <p class="ema-note" id="ytEmaNote" style="display:none">Past and current years only: an EMA of future prices cannot be computed, so this table has no projection rows. Each year is valued at its last daily close (31 December, or the last close so far for the year in progress).</p>
       <div class="ytable-scroll">
         <table class="ytable">
           <thead>
+            <!-- (v0.6.0) the app rewrites the active pair of header rows from the
+                 lines whose legend chips are on; these are the default chips -->
             <tr id="ytHeadPrice">
               <th scope="col">Year</th>
               <th scope="col">Actual close</th>
-              <th scope="col">0.01%</th>
               <th scope="col">2.5%</th>
               <th scope="col">16.5%</th>
               <th scope="col">Trend</th>
@@ -693,7 +743,6 @@ const PAGE_BODY: string = String.raw`</span>
               <th scope="col">Year</th>
               <th scope="col">BTC</th>
               <th scope="col">Actual value</th>
-              <th scope="col">0.01%</th>
               <th scope="col">2.5%</th>
               <th scope="col">16.5%</th>
               <th scope="col">Trend</th>
@@ -706,11 +755,8 @@ const PAGE_BODY: string = String.raw`</span>
               <th scope="col">0.1%</th>
               <th scope="col">5%</th>
               <th scope="col">50%</th>
-              <th scope="col">75%</th>
               <th scope="col">95%</th>
               <th scope="col">99.9%</th>
-              <th scope="col" id="ytHeadRfPrice_rlow" style="display:none">Record low</th>
-              <th scope="col" id="ytHeadRfPrice_rstress" style="display:none">Stress</th>
             </tr>
             <tr id="ytHeadPubPrice" style="display:none">
               <th scope="col">Year</th>
@@ -723,6 +769,19 @@ const PAGE_BODY: string = String.raw`</span>
               <th scope="col">Actual value</th>
               <th scope="col">Trend</th>
             </tr>
+            <tr id="ytHeadEmaPrice" style="display:none">
+              <th scope="col">Year</th>
+              <th scope="col">Actual close</th>
+              <th scope="col">50% below</th>
+              <th scope="col">100-week EMA</th>
+            </tr>
+            <tr id="ytHeadEmaHoldings" style="display:none">
+              <th scope="col">Year</th>
+              <th scope="col">BTC</th>
+              <th scope="col">Actual value</th>
+              <th scope="col">50% below</th>
+              <th scope="col">100-week EMA</th>
+            </tr>
             <tr id="ytHeadRfHoldings" style="display:none">
               <th scope="col">Year</th>
               <th scope="col">BTC</th>
@@ -730,11 +789,8 @@ const PAGE_BODY: string = String.raw`</span>
               <th scope="col">0.1%</th>
               <th scope="col">5%</th>
               <th scope="col">50%</th>
-              <th scope="col">75%</th>
               <th scope="col">95%</th>
               <th scope="col">99.9%</th>
-              <th scope="col" id="ytHeadRfHoldings_rlow" style="display:none">Record low</th>
-              <th scope="col" id="ytHeadRfHoldings_rstress" style="display:none">Stress</th>
             </tr>
           </thead>
           <tbody id="yearTableRows"></tbody>
@@ -784,6 +840,7 @@ const PAGE_BODY: string = String.raw`</span>
                 <option value="powerLaw">Power law</option>
                 <option value="refraction">Refraction (Plan C)</option>
                 <option value="trends">Trends (power trends)</option>
+                <option value="ema10050">100/50 (Plan C)</option>
               </select>
               <div class="field-err" id="err_model"></div>
             </div>
