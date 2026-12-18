@@ -112,15 +112,21 @@ double-click resets to the default view; a single-finger drag on touch devices p
 a pan, so double-clicking still works reliably and panning never eats an accidental small movement.
 
 Alongside the chart, a collapsible **year-end model table** lists every calendar year from 2010 through the
-configured projection end year. Its columns are fixed - **Year | Actual close | 0.01% | 2.5% | 16.5% | Trend
-| 83.5% | 97.5%** - regardless of which lines the chart legend currently shows: the actual stored closing
-price where one exists (the current year is marked as still in progress), next to the current fit's floor
-rail, its default percentile lines and its trend at that year's December 31st. All of it is computed
-client-side from the same `(a, n, bandOffsets)` - or, in `quantileRegression` mode, the same rearranged band
-lines - that the chart uses, so the whole table shifts in step with every refit. The leading **0.01%** column
+configured projection end year. Since v0.6.0 its columns **follow the chart legend**: after **Year | Actual
+close** come exactly the percentile lines whose legend chips are switched on (and that the current fit
+has), sorted from lowest to highest, with **Trend** - which has no chip and is always drawn - in its place
+right after the 50% position. With the default chips that is **Year | Actual close | 2.5% | 16.5% | Trend |
+83.5% | 97.5%**; switching on, say, 0.01% and 50% gives **... | 0.01% | 2.5% | 16.5% | 50% | Trend | 83.5% |
+97.5%**, and with every chip off the table is **Year | Actual close | Trend**. Toggling a chip re-renders the
+table at once, and because the chip state is saved in the browser the same columns come back after a reload.
+The "More bands" expander and the band-fill toggle hide no line, so they do not change the columns. Each row
+shows the actual stored closing price where one exists (the current year is marked as still in progress),
+next to the selected lines and the trend at that year's December 31st. All of it is computed client-side
+from the same `(a, n, bandOffsets)` - or, in `quantileRegression` mode, the same rearranged band lines - that
+the chart uses, so the whole table shifts in step with every refit. The **0.01%** line (under "More bands")
 is the model's floor rail: the level only a couple of days in Bitcoin's whole history have ever closed below.
-A model fitted before that line existed (any record written by a version earlier than 0.1.7) simply shows a
-dash in that column until the next refit. Years past ~2040 are muted in the table for the same
+A line a model does not carry (for example the 0.01% line in a record written before v0.1.7) is not a
+column, even with its chip on, until the next refit supplies it. Years past ~2040 are muted in the table for the same
 validity-horizon reason the chart hatches them. The main chart itself is bigger by default (a
 viewport-responsive height and a wider page container on large screens) to give the fuller band fan room to
 breathe.
@@ -147,9 +153,10 @@ tinting is identical between the two views. Future years are never tinted.
 
 An **Export CSV** button in the table header downloads the whole table as an Excel-ready CSV, generated
 entirely in your browser (no server round-trip): UTF-8 with a byte-order mark and CRLF line endings, named
-`btc-powerlaw-year-end_<fit date>.csv`. The export is a *superset* of the on-screen columns - it includes
-**every** percentile line present in the current fit (0.01% through 99.99%), not just the default four, with
-`Trend` as the last column. Values are raw numbers with no currency symbols or thousand separators (prices to
+`btc-powerlaw-year-end_<fit date>.csv`. Since v0.6.0 the export carries **exactly the table's columns, in the
+same order** - Year, [BTC held], Actual close or value, then the lines whose chips are on, lowest to highest,
+with `Trend` right after the 50% position (before v0.6.0 it carried every percentile line with `Trend` last).
+To export every line, switch every chip on. Values are raw numbers with no currency symbols or thousand separators (prices to
 two decimals, BTC amounts to up to eight), so they drop straight into a spreadsheet; in **My holdings** mode
 it exports your per-year BTC amounts and their values instead of prices.
 
@@ -242,13 +249,18 @@ Refraction mode the whole page follows the switch:
   (live chain tip, or estimated at +144 blocks per day), and Next auto-refit. The same numbers are in
   `/api/status.refraction`, together with `staleDays` and `lastClose` (the last daily close, its exact
   percentile and the fair value at that close).
-- **Percentile table** (new, directly under the chart, Refraction mode only): the nine lines for today, one
+- **Percentile table** (new, directly under the chart, Refraction mode only): the lines whose legend chips
+  are switched on (since v0.6.0; highest at the top, Record low and Stress at the bottom) for today, one
   year, three years and five years out, headed by the last daily close, its percentile and the fair value
   at that close. "Today" is evaluated at the current block height; each horizon adds
   144 blocks per calendar day to the same date that many years later.
-- **Year-end table:** columns Year | Actual close | 0.1% | 5% | 50% | 75% | 95% | 99.9%, each at 31 December,
-  with the same "My holdings" mode. **Export CSV** writes Year, Actual close, Block height, Height estimated
-  and then every ladder line, named `btc-refraction-year-end_<fit date>.csv`; the power-law CSV is unchanged.
+- **Year-end table:** Year | Actual close, then (since v0.6.0) exactly the lines whose legend chips are
+  switched on, lowest to highest - Stress, Record low, then 0.1% | 1% | 5% | 15% | 25% | 50% | 75% | 95% |
+  99.9% - each at 31 December, with the same "My holdings" mode; with the default chips that is Year | Actual
+  close | Stress | Record low | 0.1% | 5% | 50% | 95% | 99.9%, and with no chip on only the leading columns
+  remain. Toggling a chip re-renders the year-end and percentile tables at once. **Export CSV** writes Year,
+  Actual close, Block height, Height estimated and then exactly the table's line columns in the same order,
+  named `btc-refraction-year-end_<fit date>.csv`.
 - **Milestones:** fair value on 1 January 2030, 2035, 2040 and 2045, and the date the fair-value line crosses
   $1M. The power-law falsifiability chips are replaced by two taken from the author's own stated break
   conditions: "above the 0.1% floor" (spot at or above the floor line) and "no month below the floor" (fewer
@@ -300,9 +312,10 @@ $53,384; the record low is $42,871 (set by the 2026-12-05 close of $42,835); the
 2015-04-13). These numbers move at every refit.
 
 **Where they appear.** On the chart as two muted lines - Record low dashed, Stress dotted - with their own
-legend toggles; as the last two rows of the percentile table; as the last two columns of the year-end table and of
-its CSV export (`Record low`, `Stress`, or `... value` in My holdings mode), so every existing column keeps
-its position; and as two readouts under the floor. Over the API they are additive:
+legend toggles; as the last two rows of the percentile table; as the first two line columns of the year-end
+table and of its CSV export (`Stress`, `Record low`, or `... value` in My holdings mode; since v0.6.0, in the
+low-to-high order - they were the last two columns in v0.4.0 and v0.5.0), when their chips are on; and as two
+readouts under the floor. Over the API they are additive:
 `/api/model.refraction.recordLow` (`offset`, `date`, `usd`) and `.stress` (`offset`, `margin`,
 `minShortfall`, `checkpointDate`, `worstDate`, `worstUsd`, `checkpoints`, `spacingDays`, `horizonDays`,
 `minTrainingDays`; `null` when no checkpoint is usable), and in `/api/status.refraction` the same two blocks

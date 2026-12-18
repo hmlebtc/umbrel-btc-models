@@ -679,10 +679,11 @@ const PAGE_BODY: string = String.raw`</span>
       <div class="ytable-scroll">
         <table class="ytable">
           <thead>
+            <!-- (v0.6.0) the app rewrites the active pair of header rows from the
+                 lines whose legend chips are on; these are the default chips -->
             <tr id="ytHeadPrice">
               <th scope="col">Year</th>
               <th scope="col">Actual close</th>
-              <th scope="col">0.01%</th>
               <th scope="col">2.5%</th>
               <th scope="col">16.5%</th>
               <th scope="col">Trend</th>
@@ -693,7 +694,6 @@ const PAGE_BODY: string = String.raw`</span>
               <th scope="col">Year</th>
               <th scope="col">BTC</th>
               <th scope="col">Actual value</th>
-              <th scope="col">0.01%</th>
               <th scope="col">2.5%</th>
               <th scope="col">16.5%</th>
               <th scope="col">Trend</th>
@@ -706,11 +706,8 @@ const PAGE_BODY: string = String.raw`</span>
               <th scope="col">0.1%</th>
               <th scope="col">5%</th>
               <th scope="col">50%</th>
-              <th scope="col">75%</th>
               <th scope="col">95%</th>
               <th scope="col">99.9%</th>
-              <th scope="col" id="ytHeadRfPrice_rlow" style="display:none">Record low</th>
-              <th scope="col" id="ytHeadRfPrice_rstress" style="display:none">Stress</th>
             </tr>
             <tr id="ytHeadPubPrice" style="display:none">
               <th scope="col">Year</th>
@@ -730,11 +727,8 @@ const PAGE_BODY: string = String.raw`</span>
               <th scope="col">0.1%</th>
               <th scope="col">5%</th>
               <th scope="col">50%</th>
-              <th scope="col">75%</th>
               <th scope="col">95%</th>
               <th scope="col">99.9%</th>
-              <th scope="col" id="ytHeadRfHoldings_rlow" style="display:none">Record low</th>
-              <th scope="col" id="ytHeadRfHoldings_rstress" style="display:none">Stress</th>
             </tr>
           </thead>
           <tbody id="yearTableRows"></tbody>

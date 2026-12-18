@@ -399,6 +399,8 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
           var patch = { bands: {} };
           patch.bands[key] = prefs.bands[key];
           if (window.PLChart) window.PLChart.setPrefs(patch);
+          // (v0.6.0) the year-end table (and so its CSV) lists the lines whose chip is on
+          renderYearTable();
         });
       })(BAND_KEYS[i]);
     }
@@ -937,17 +939,39 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     }
     return "<td>" + esc(fmtUSD(price * scale)) + "</td>";
   }
-  // The six fixed model columns, in display order (v0.1.8, spec 17): the 0.01%
-  // floor rail leads the band block, then 2.5% | 16.5% | Trend | 83.5% | 97.5%.
-  // Same order in both display modes — only the leading Year/BTC/Actual columns
-  // differ. Every cell goes through bandUsdAt(), so the rail follows the active
-  // band mode (rearranged band lines in quantileRegression) like its neighbours.
-  var YT_COLUMNS = ["p0001", "p025", "p165", null, "p835", "p975"];
-  function modelCells(m, dec31, scale) {
+  // The model columns of the year-end table and its CSV (v0.6.0): exactly the
+  // percentile lines whose legend chip is on (sel, default the saved chip state
+  // prefs.bands) AND that this fit has, ascending 0.01% -> 99.99%, with the Trend
+  // (no chip: it is always drawn, so always present) placed in order right after
+  // the 50% position - after every selected percentile <= 50% and before every one
+  // above it. A fit without bands (the published trend) gives the Trend alone; no
+  // chips on gives the Trend alone. Same list in both display modes - only the
+  // leading Year/BTC/Actual columns differ. Every cell goes through bandUsdAt(), so
+  // each column follows the active band mode like the chart does.
+  // { key: null } is the Trend; label is the column header (CSV and table alike).
+  function plColumns(m, sel) {
+    var on = sel || prefs.bands || {};
+    var lines = bandLinesOf(m), out = [], trend = false, i, c;
+    for (i = 0; i < CSV_PCTS.length; i++) {
+      c = CSV_PCTS[i];
+      if (!trend && c.pct > 50) { out.push({ key: null, label: "Trend" }); trend = true; }
+      if (on[c.key] === true && bandKeyPresent(m, lines, c.key)) out.push(c);
+    }
+    if (!trend) out.push({ key: null, label: "Trend" });
+    return out;
+  }
+  // The <th> cells of a column list (shared by every mode's header rows).
+  function headCells(cols) {
+    var out = "";
+    for (var i = 0; i < cols.length; i++) out += '<th scope="col">' + esc(cols[i].label) + "</th>";
+    return out;
+  }
+  function modelCells(m, dec31, scale, cols) {
     var out = "", i;
-    for (i = 0; i < YT_COLUMNS.length; i++) {
+    cols = cols || plColumns(m);
+    for (i = 0; i < cols.length; i++) {
       if (!(m && m.a != null && m.n != null)) { out += "<td>—</td>"; continue; }
-      out += valCell(m, dec31, YT_COLUMNS[i], scale);
+      out += valCell(m, dec31, cols[i].key, scale);
     }
     return out;
   }
@@ -979,24 +1003,23 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // =========================================================================
   //  YEAR-END TABLE CSV EXPORT (v0.1.5, spec 14 — client-side, no API change)
   // =========================================================================
-  // Ascending percentile columns for the export, 0.01% -> 99.99%. This is the FULL
-  // superset (every line in a current fit), not the on-screen default four; the
-  // builder keeps only the percentiles whose offset key exists in the given model
-  // (legacy fits export what they have), and Trend is always the LAST column.
+  // Every power-law percentile line, ascending 0.01% -> 99.99% (pct is the level,
+  // used to place the Trend after the 50% position). plColumns() picks from this
+  // list the lines whose chip is on and that the fit has, for the table and the CSV.
   var CSV_PCTS = [
-    { key: "p0001", label: "0.01%" },
-    { key: "p005", label: "0.5%" },
-    { key: "p025", label: "2.5%" },
-    { key: "p10",  label: "10%" },
-    { key: "p165", label: "16.5%" },
-    { key: "p25",  label: "25%" },
-    { key: "p50",  label: "50%" },
-    { key: "p75",  label: "75%" },
-    { key: "p835", label: "83.5%" },
-    { key: "p90",  label: "90%" },
-    { key: "p975", label: "97.5%" },
-    { key: "p995", label: "99.5%" },
-    { key: "p9999", label: "99.99%" }
+    { key: "p0001", pct: 0.01, label: "0.01%" },
+    { key: "p005", pct: 0.5, label: "0.5%" },
+    { key: "p025", pct: 2.5, label: "2.5%" },
+    { key: "p10",  pct: 10, label: "10%" },
+    { key: "p165", pct: 16.5, label: "16.5%" },
+    { key: "p25",  pct: 25, label: "25%" },
+    { key: "p50",  pct: 50, label: "50%" },
+    { key: "p75",  pct: 75, label: "75%" },
+    { key: "p835", pct: 83.5, label: "83.5%" },
+    { key: "p90",  pct: 90, label: "90%" },
+    { key: "p975", pct: 97.5, label: "97.5%" },
+    { key: "p995", pct: 99.5, label: "99.5%" },
+    { key: "p9999", pct: 99.99, label: "99.99%" }
   ];
   // One numeric price cell for the CSV: raw number, 2 decimals, no currency symbol /
   // thousand separators; empty when the column is unavailable in this fit. Values
@@ -1008,26 +1031,25 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     return (price * scale).toFixed(2);
   }
   // Pure CSV builder (spec 14): rows come only from (model, price series, holdings,
-  // endYear) — no DOM, no closure mutable state — so it is unit-tested directly
-  // through the smoke-test harness. Emits UTF-8 BOM + CRLF row endings. Columns:
-  // Year, [BTC held in holdings mode], Actual close/value, ascending percentiles
-  // present in the fit, Trend last. In holdings mode every price column becomes
-  // holdings x price and its header gains a " value" suffix.
-  function buildYearEndCsv(m, series, holdings, endYear) {
+  // endYear, sel) - no DOM. Emits UTF-8 BOM + CRLF row endings. Columns: Year,
+  // [BTC held in holdings mode], Actual close/value, then exactly the on-screen
+  // table's model columns (plColumns: the chips that are on, ascending, Trend after
+  // the 50% position). sel is the chip map (default: the saved chip state). In
+  // holdings mode every price column becomes holdings x price and its header gains
+  // a " value" suffix.
+  function buildYearEndCsv(m, series, holdings, endYear, sel) {
     var BOM = "\uFEFF";
     var mode = !!(holdings && holdings.enabled);
-    var lines = bandLinesOf(m);
-    var present = [];
-    for (var i = 0; i < CSV_PCTS.length; i++) {
-      if (bandKeyPresent(m, lines, CSV_PCTS[i].key)) present.push(CSV_PCTS[i]);
-    }
-    var header = ["Year"];
+    var cols = plColumns(m, sel);
+    var header = ["Year"], i;
     if (mode) header.push("BTC held");
     header.push(mode ? "Actual value" : "Actual close");
-    for (i = 0; i < present.length; i++) header.push(mode ? (present[i].label + " value") : present[i].label);
     // (v0.3.0) a published-trend export says so in its own header, not just its name
     var trendLbl = (m && m.published === true) ? "Published trend" : "Trend";
-    header.push(mode ? trendLbl + " value" : trendLbl);
+    for (i = 0; i < cols.length; i++) {
+      var lbl = cols[i].key == null ? trendLbl : cols[i].label;
+      header.push(mode ? (lbl + " value") : lbl);
+    }
     var lines = [header.join(",")];
     for (var y = 2010; y <= endYear; y++) {
       var dec31 = Date.UTC(y, 11, 31);
@@ -1037,8 +1059,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       var close = lastCloseInSeries(series, y);
       var actual = close ? close[1] : null;
       row.push((actual != null && isFinite(actual)) ? (actual * scale).toFixed(2) : "");
-      for (i = 0; i < present.length; i++) row.push(csvPrice(m, dec31, present[i].key, scale));
-      row.push(csvPrice(m, dec31, null, scale));
+      for (i = 0; i < cols.length; i++) row.push(csvPrice(m, dec31, cols[i].key, scale));
       lines.push(row.join(","));
     }
     return BOM + lines.join("\r\n");
@@ -1498,17 +1519,10 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   }
 
   // ---- year-end table + CSV in Refraction mode (spec 6.6) ------------------
-  // Columns 0.1 | 5 | 50 | 75 | 95 | 99.9 at 31 December under the page's height
-  // rule: stored heights for stored days, projected for later ones; a past day the
-  // store lacks is marked "est.", and there is a dash where there is no height.
-  // Both column lists derive from the snippet's one ladder (U11).
-  var RF_YT_PCTS = [], RF_CSV_PCTS = [];
-  (function () {
-    for (var i = 0; i < RF.LINES.length; i++) {
-      RF_CSV_PCTS.push({ p: RF.LINES[i].p, label: RF.LINES[i].p + "%" });
-      if (RF.LINES[i].yt) RF_YT_PCTS.push(RF.LINES[i].p);
-    }
-  })();
+  // Each line at 31 December under the page's height rule: stored heights for stored
+  // days, projected for later ones; a past day the store lacks is marked "est.", and
+  // there is a dash where there is no height. (v0.6.0) The columns are exactly the
+  // lines whose legend chip is on (rfColumns below), from the snippet's one ladder (U11).
   function rfInfoAt(rfx, ms) { return (rfx && rfx.hm) ? RF.heightInfo(rfx.hm, ms, rfx.now) : null; }
   function rfUsdAt(rfx, ms, pct) {
     var hi = rfInfoAt(rfx, ms);
@@ -1518,21 +1532,34 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   }
   var RF_NO_HEIGHT = "no block height for this date";
   var RF_EST_HEIGHT = "the block height for this past date is estimated (not in the stored series)";
-  // (v0.4.0) The record-low and stress lines the fit carries (none for a published
-  // set or an old model.json), in EXTRA_LINES order; they are always the LAST columns
-  // of the table and the CSV, so every existing column keeps its position.
-  function rfExtraKeys(fit) {
-    var out = [];
-    for (var i = 0; i < RF.EXTRA_LINES.length; i++) if (fit && RF.hasExtra(fit, RF.EXTRA_LINES[i].key)) out.push(RF.EXTRA_LINES[i]);
+  // (v0.6.0) The model columns of the Refraction year-end table and its CSV, ascending
+  // by level: Stress, then Record low (both below the 0.1% floor; only when the fit
+  // carries them - never for a published set or a model.json older than v0.4.0),
+  // then the ladder lines 0.1% -> 99.9%. Only lines whose legend chip is on (sel,
+  // default the saved chip state rfPrefs.lines) are listed; no chip on gives none.
+  // Each entry: { p, label } for a ladder line, { key, label, extra: true } for the
+  // two extra lines.
+  var RF_EXTRA_ORDER = ["rstress", "rlow"];
+  function rfColumns(fit, sel) {
+    var on = sel || rfPrefs.lines || {}, out = [], i, X;
+    for (i = 0; i < RF_EXTRA_ORDER.length; i++) {
+      X = null;
+      for (var j = 0; j < RF.EXTRA_LINES.length; j++) if (RF.EXTRA_LINES[j].key === RF_EXTRA_ORDER[i]) X = RF.EXTRA_LINES[j];
+      if (X && on[X.key] === true && fit && RF.hasExtra(fit, X.key)) out.push({ key: X.key, label: X.name, extra: true });
+    }
+    for (i = 0; i < RF.LINES.length; i++) {
+      if (on[RF.LINES[i].key] === true) out.push({ p: RF.LINES[i].p, key: RF.LINES[i].key, label: RF.LINES[i].p + "%" });
+    }
     return out;
   }
+  function rfColUsdAt(rfx, ms, col) { return col.extra ? rfExtraUsdAt(rfx, ms, col.key) : rfUsdAt(rfx, ms, col.p); }
   function rfExtraUsdAt(rfx, ms, key) {
     var hi = rfInfoAt(rfx, ms);
     if (!hi || !rfx.fit) return null;
     var v = RF.extraPriceAt(rfx.fit, key, hi.h);
     return isNum(v) ? v : null;
   }
-  function rfModelCells(rfx, dec31, scale) {
+  function rfModelCells(rfx, dec31, scale, cols) {
     var out = "", hi = rfInfoAt(rfx, dec31);
     var estPast = !!(hi && hi.est && hi.past);
     var cell = function (v) {
@@ -1540,18 +1567,9 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       if (estPast) return '<td class="yt-est" title="' + RF_EST_HEIGHT + '">' + esc(fmtUSD(v * scale)) + " est.</td>";
       return "<td>" + esc(fmtUSD(v * scale)) + "</td>";
     };
-    for (var i = 0; i < RF_YT_PCTS.length; i++) out += cell(rfUsdAt(rfx, dec31, RF_YT_PCTS[i]));
-    var xs = rfExtraKeys(rfx && rfx.fit);
-    for (var j = 0; j < xs.length; j++) out += cell(rfExtraUsdAt(rfx, dec31, xs[j].key));
+    cols = cols || rfColumns(rfx && rfx.fit);
+    for (var i = 0; i < cols.length; i++) out += cell(rfColUsdAt(rfx, dec31, cols[i]));
     return out;
-  }
-  // Show the header cells of the extra columns the active fit has (both header rows).
-  function markRfExtraHeads(fit) {
-    for (var i = 0; i < RF.EXTRA_LINES.length; i++) {
-      var k = RF.EXTRA_LINES[i].key, on = !!fit && RF.hasExtra(fit, k);
-      show("ytHeadRfPrice_" + k, on);
-      show("ytHeadRfHoldings_" + k, on);
-    }
   }
   // Same tint rule as the power-law table, against the 50% line: green at or above
   // fair value, red below; the year in progress compares at its latest close's date.
@@ -1570,19 +1588,20 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   }
   // Pure CSV builder for this mode: Year, [BTC held], Actual close/value, Block
   // height at 31 December, whether that height is estimated (anything not in the
-  // stored series), then every ladder line ascending. BOM + CRLF and the 2-decimal
-  // rule exactly as the power-law export.
-  function buildYearEndCsvRf(rfx, series, holdings, endYear) {
+  // stored series), then exactly the on-screen table's model columns (rfColumns:
+  // the chips that are on, Stress and Record low first, then the ladder ascending).
+  // sel is the chip map (default: the saved chip state). BOM + CRLF and the
+  // 2-decimal rule exactly as the power-law export.
+  function buildYearEndCsvRf(rfx, series, holdings, endYear, sel) {
     var BOM = "﻿";
     var mode = !!(holdings && holdings.enabled);
-    var header = ["Year"];
+    var cols = rfColumns(rfx && rfx.fit, sel);
+    var header = ["Year"], i;
     if (mode) header.push("BTC held");
     header.push(mode ? "Actual value" : "Actual close");
     header.push("Block height");
     header.push("Height estimated");
-    for (var i = 0; i < RF_CSV_PCTS.length; i++) header.push(mode ? (RF_CSV_PCTS[i].label + " value") : RF_CSV_PCTS[i].label);
-    var xs = rfExtraKeys(rfx && rfx.fit);
-    for (i = 0; i < xs.length; i++) header.push(mode ? (xs[i].name + " value") : xs[i].name);
+    for (i = 0; i < cols.length; i++) header.push(mode ? (cols[i].label + " value") : cols[i].label);
     var lines = [header.join(",")];
     for (var y = 2010; y <= endYear; y++) {
       var dec31 = Date.UTC(y, 11, 31);
@@ -1595,13 +1614,9 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       var hi = rfInfoAt(rfx, dec31);
       row.push(hi && isNum(hi.h) ? String(Math.round(hi.h)) : "");
       row.push(hi ? (hi.est ? "yes" : "no") : "");
-      for (i = 0; i < RF_CSV_PCTS.length; i++) {
-        var v = rfUsdAt(rfx, dec31, RF_CSV_PCTS[i].p);
+      for (i = 0; i < cols.length; i++) {
+        var v = rfColUsdAt(rfx, dec31, cols[i]);
         row.push(v == null ? "" : (v * scale).toFixed(2));
-      }
-      for (i = 0; i < xs.length; i++) {
-        var xv = rfExtraUsdAt(rfx, dec31, xs[i].key);
-        row.push(xv == null ? "" : (xv * scale).toFixed(2));
       }
       lines.push(row.join(","));
     }
@@ -1617,12 +1632,15 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   }
 
   // The table's model-specific parts behind one object, so renderYearTable() stays
-  // a single code path for both models.
+  // a single code path for every model. cols is the model column list (v0.6.0: the
+  // lines whose chip is on, in ascending order), the same list the CSV export uses.
   function tableModel() {
     var rfx = rfCtx();
     if (rfx) {
+      var rcols = rfColumns(rfx.fit);
       return {
-        cells: function (ms, sc) { return rfModelCells(rfx, ms, sc); },
+        cols: rcols,
+        cells: function (ms, sc) { return rfModelCells(rfx, ms, sc, rcols); },
         tint: function (y, nowY, close, ms) { return rfTintClass(rfx, y, nowY, close, ms); },
         headPrice: "ytHeadRfPrice", headHold: "ytHeadRfHoldings", otherPrice: "ytHeadPrice", otherHold: "ytHeadHoldings"
       };
@@ -1631,26 +1649,40 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       // (v0.3.0) the published power law has a trend and nothing else: its own header
       // rows (Year | Actual close | Trend), the tint against the published trend
       return {
+        cols: [{ key: null, label: "Trend" }],
         cells: function (ms, sc) { return pubPlCells(ms, sc); },
         tint: function (y, nowY, close, ms) { return actualTintClass(pubModel, y, nowY, close, ms); },
         headPrice: "ytHeadPubPrice", headHold: "ytHeadPubHoldings", otherPrice: "ytHeadPrice", otherHold: "ytHeadHoldings"
       };
     }
-    var m = lastModel;
+    var m = lastModel, pcols = plColumns(m);
     return {
-      cells: function (ms, sc) { return modelCells(m, ms, sc); },
+      cols: pcols,
+      cells: function (ms, sc) { return modelCells(m, ms, sc, pcols); },
       tint: function (y, nowY, close, ms) { return actualTintClass(m, y, nowY, close, ms); },
       headPrice: "ytHeadPrice", headHold: "ytHeadHoldings", otherPrice: "ytHeadRfPrice", otherHold: "ytHeadRfHoldings"
     };
   }
+  // (v0.6.0) Write the active model's two header rows from its column list, so the
+  // headers always match the cells (and the CSV) whatever chips are on.
+  function writeTableHeads(tm) {
+    var mc = headCells(tm.cols);
+    setHtml(tm.headPrice, '<th scope="col">Year</th><th scope="col">Actual close</th>' + mc);
+    setHtml(tm.headHold, '<th scope="col">Year</th><th scope="col">BTC</th><th scope="col">Actual value</th>' + mc);
+  }
 
   // ---- percentile table (spec 6.5) -----------------------------------------
-  // Rows top-down (the ladder reversed), the 50% fair value emphasised; columns
-  // Today and the same date 1 / 3 / 5 years later, every height from the page's
-  // one rule — so "Today" is exactly the status block's height.
+  // Rows top-down, highest level first: the ladder reversed (99.9% -> 0.1%), then
+  // Record low, then Stress at the bottom; the 50% fair value emphasised. (v0.6.0)
+  // Only the lines whose legend chip is on are listed (sel, default the saved chip
+  // state rfPrefs.lines). Columns Today and the same date 1 / 3 / 5 years later,
+  // every height from the page's one rule — so "Today" is exactly the status
+  // block's height.
   var PT_YEARS = [0, 1, 3, 5];
-  // Pure: the table's numbers for a fit, the height map and "now" ({h, ms, live}).
-  function pctTableData(fit, hm, now) {
+  // Pure: the table's numbers for a fit, the height map, "now" ({h, ms, live}) and
+  // the chip map.
+  function pctTableData(fit, hm, now, sel) {
+    var on = sel || rfPrefs.lines || {};
     var t0 = new Date(utcDay(now.ms)), cols = [], rows = [], i, j;
     for (i = 0; i < PT_YEARS.length; i++) {
       var ms = Date.UTC(t0.getUTCFullYear() + PT_YEARS[i], t0.getUTCMonth(), t0.getUTCDate());
@@ -1658,13 +1690,14 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     }
     for (j = RF.LINES.length - 1; j >= 0; j--) {
       var L = RF.LINES[j], vals = [];
+      if (on[L.key] !== true) continue;
       for (i = 0; i < cols.length; i++) vals.push(RF.linePriceAt(fit, L.p, cols[i].h));
-      rows.push({ p: L.p, name: L.name, color: L.color, vals: vals });
+      rows.push({ p: L.p, key: L.key, name: L.name, color: L.color, vals: vals });
     }
     // (v0.4.0) the record-low and stress rows at the bottom, only when the fit has them
     for (j = 0; j < RF.EXTRA_LINES.length; j++) {
       var X = RF.EXTRA_LINES[j], xv = [];
-      if (!RF.hasExtra(fit, X.key)) continue;
+      if (on[X.key] !== true || !RF.hasExtra(fit, X.key)) continue;
       for (i = 0; i < cols.length; i++) xv.push(RF.extraPriceAt(fit, X.key, cols[i].h));
       rows.push({ p: null, key: X.key, extra: true, name: X.name, color: X.color, pattern: X.pattern, vals: xv });
     }
@@ -1728,6 +1761,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       for (var q = 0; q < r.vals.length; q++) html += "<td>" + usdBoth(r.vals[q]) + "</td>";
       html += "</tr>";
     }
+    if (!data.rows.length) html = '<tr class="pt-none"><td class="pt-line muted" colspan="' + (data.cols.length + 1) + '">No lines selected: switch a line on in the chart legend.</td></tr>';
     setHtml("pctTableRows", html);
     var lc = lastCloseStats(rfFit, hmap, priceSeries, now, ref);
     var stale = rfStaleDays();
@@ -2267,6 +2301,9 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
           var patch = { rfLines: {} };
           patch.rfLines[key] = rfPrefs.lines[key];
           if (window.PLChart) window.PLChart.setPrefs(patch);
+          // (v0.6.0) both tables (and the CSV) list the lines whose chip is on
+          renderPctTable();
+          renderYearTable();
         });
       })(RF_LINE_KEYS[i]);
     }
@@ -2394,8 +2431,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   function renderYearTable() {
     var h = currentHoldings();
     var tm = tableModel();
-    var rfxH = rfCtx();
-    markRfExtraHeads(rfxH ? rfxH.fit : null);
+    writeTableHeads(tm);
     syncHoldingsControls(h, tm);
     var body = $("yearTableRows");
     if (!body) return;
@@ -2944,11 +2980,11 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       "Practical effect on the projections: full-sample paints the widest funnel (hindsight stretches the extremes); point-in-time is tighter; quantile regression is different in kind - its funnel narrows over time, so far-future ceilings sit much closer to trend and floors much higher. Parallel bands assume Bitcoin stays as volatile as its whole history; the narrowing funnel assumes the calming trend of the last four cycles continues. Neither is a prediction."
     ],
     yearEndTable: [
-      "December 31st values for every year: past years show the actual closing price; every year shows what the current fit puts the trend and the default percentile lines at on that date. All model values are recomputed from live data at every refit, so this whole table shifts slightly as the fit updates. Years past ~2040 are shown faded - the model's own authors say not to lean on it out there.",
+      "December 31st values for every year: past years show the actual closing price; every year shows what the current fit puts the trend and the percentile lines at on that date. The columns are the lines whose legend chips are switched on, lowest to highest, with the trend in its place after the 50% position: switch a chip on or off and the table follows at once. All model values are recomputed from live data at every refit, so this whole table shifts slightly as the fit updates. Years past ~2040 are shown faded - the model's own authors say not to lean on it out there.",
       "My holdings mode: enter how much BTC you expect to hold at the end of each year - one amount for every year, or per-year amounts if you plan to keep accumulating. The table then multiplies your holdings by each line's price for that year; past years use the actual closing price. The amounts are stored only on your Umbrel, behind its login. This is a what-if illustration, not financial advice.",
       "For years with an actual close, the actual value is tinted green when the year finished at or above the trend line, red when it finished below - the same above-or-below-trend read as the Deviation tile, year by year. For the year still in progress the comparison uses the trend at the date of the latest close, not December 31st. It is not a judgment of good or bad.",
-      "Export CSV downloads this table with full-precision numbers and every percentile line in the current fit - not just the columns shown - ready for Excel or any spreadsheet. In My holdings mode it exports your holdings and their values instead of prices.",
-      "The 0.01% column is the model's floor rail - the line only two days in fifteen years have ever closed below."
+      "Export CSV downloads exactly the columns shown - the lines whose chips are on, in the same order, plus the trend - with full-precision numbers, ready for Excel or any spreadsheet. In My holdings mode it exports your holdings and their values instead of prices.",
+      "The 0.01% line (under 'More bands') is the model's floor rail - the line only two days in fifteen years have ever closed below."
     ],
     sourceMode: "Auto uses every working source with built-in cross-checks and quorum rules - recommended. Manual lets you choose sources yourself; you must keep a valid history source (blockchain.info, or Bitstamp + Binance together) and at least two spot sources.",
     enabledSources: [
@@ -2998,10 +3034,10 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     refitInterval: "How often the app refetches every data source and refits all three models: the power law, the Refraction lines and the four power-trend fits. Default 12 hours. The fits only shift meaningfully as new daily closes arrive."
   };
   HELP.pctTable = [
-    "Each Refraction line's price today and at the same date one, three and five years from now. 'Today' uses the current block height; each horizon adds 144 blocks per calendar day (one block every ten minutes), so those heights - and everything evaluated at them - are projections.",
+    "Each Refraction line's price today and at the same date one, three and five years from now, for the lines whose legend chips are switched on, highest at the top. 'Today' uses the current block height; each horizon adds 144 blocks per calendar day (one block every ten minutes), so those heights - and everything evaluated at them - are projections.",
     "Read a row as 'price has closed below this line on that share of all days so far'. The 50% row is the model's fair value. The cards above the table show the last completed daily close, where it sat on the ladder, and the fair value on that day.",
     "The author publishes projections five years out, which is why the table stops there. Like everything on this page it is recomputed from data at each update and is not financial advice.",
-    "With Live refit, two rows at the bottom are not percentiles: Record low (the deepest close on record relative to the anchor) and Stress (the 0.1% line lowered by the worst walk-forward miss). They are records of what has happened, not guarantees; daily closes can go lower."
+    "With Live refit, two rows at the bottom (when their chips are on) are not percentiles: Record low (the deepest close on record relative to the anchor) and Stress (the 0.1% line lowered by the worst walk-forward miss). They are records of what has happened, not guarantees; daily closes can go lower."
   ];
   // (v0.4.0) the Record low / Stress readouts (Refraction, Live refit only)
   HELP.rfRecordLow = [
@@ -3031,11 +3067,11 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       "Changing it starts a refit of the power-law bands; it does not change anything on this Refraction view."
     ],
     yearEndTable: [
-      "December 31st values for every year: past years show the actual closing price; every year shows where the Refraction lines sit at that date's block height - the stored height for past years, a projection at 144 blocks per day for future ones (a dash means there is no height; 'est.' marks a past date whose height is not in the stored series). All values are recomputed from live data at every update. Every year after today is the fitted model extended forward; the author publishes five-year projections, and the faded years from ~2040 are far beyond them.",
+      "December 31st values for every year: past years show the actual closing price; every year shows where the Refraction lines whose legend chips are switched on sit at that date's block height, lowest to highest (switch a chip on or off and the table follows at once) - the stored height for past years, a projection at 144 blocks per day for future ones (a dash means there is no height; 'est.' marks a past date whose height is not in the stored series). All values are recomputed from live data at every update. Every year after today is the fitted model extended forward; the author publishes five-year projections, and the faded years from ~2040 are far beyond them.",
       "My holdings mode: enter how much BTC you expect to hold at the end of each year - one amount for every year, or per-year amounts. The table then multiplies your holdings by each line's price for that year; past years use the actual closing price. The amounts are stored only on your Umbrel, behind its login. This is a what-if illustration, not financial advice.",
       "For years with an actual close, the actual value is tinted green when the year finished at or above the 50% fair-value line, red when it finished below. For the year still in progress the comparison uses the line at the date of the latest close. It is not a judgment of good or bad.",
-      "Export CSV downloads this table with full-precision numbers, the block height used for each year, and every line of the ladder (0.1% to 99.9%) - not just the columns shown. In My holdings mode it exports your holdings and their values instead of prices.",
-      "The last two columns, Record low and Stress, are not percentiles: they are the app's own reference lines below the 0.1% floor (see 'What am I looking at?'). They are the last columns of the CSV too, so every other column keeps its place."
+      "Export CSV downloads exactly the columns shown - the lines whose chips are on, in the same order - with full-precision numbers and the block height used for each year. In My holdings mode it exports your holdings and their values instead of prices.",
+      "With Live refit, Stress and Record low come first when their chips are on: they are not percentiles but the app's own reference lines below the 0.1% floor (see 'What am I looking at?'), so in the low-to-high order they sit before 0.1%."
     ]
   };
   // v0.3.0: the Values switch and the published wording of the popovers that read
@@ -3085,14 +3121,14 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     coeffA: "The published anchor exponent b1: how steeply the 5% anchor line, A = 10^b0 x height^b1, climbs as blocks are mined. It is the author's number for his tables and does not move when the app refits.",
     r2: "The published decay rate c: how quickly the lines above the anchor bend toward it as the chain grows (each upper line's reach is multiplied by S = 1 - tanh(c x height / 200,000)^1.25). It is the author's number and does not move when the app refits.",
     pctTable: [
-      "Each line's price today and at the same date one, three and five years from now, for the lines implied by the author's published tables (positions inferred by the app). 'Today' uses the current block height; each horizon adds 144 blocks per calendar day, so those heights - and everything evaluated at them - are projections.",
+      "Each line's price today and at the same date one, three and five years from now, for the lines implied by the author's published tables (positions inferred by the app) whose legend chips are switched on, highest at the top. 'Today' uses the current block height; each horizon adds 144 blocks per calendar day, so those heights - and everything evaluated at them - are projections.",
       "These are frozen published values, not the app's refit, so they do not change at updates. The percentile of the last close is read between the nine lines and is therefore an estimate (≈). Not financial advice."
     ],
     yearEndTable: [
-      "December 31st values for every year: past years show the actual closing price; every year shows where the lines implied by the author's published tables (positions inferred by the app) sit at that date's block height - the stored height for past years, a projection at 144 blocks per day for future ones. They are frozen: they do not move when the app refits.",
+      "December 31st values for every year: past years show the actual closing price; every year shows where the lines implied by the author's published tables (positions inferred by the app) sit at that date's block height, for the lines whose legend chips are switched on, lowest to highest - the stored height for past years, a projection at 144 blocks per day for future ones. They are frozen: they do not move when the app refits.",
       "My holdings mode multiplies your holdings by each line's price for that year; past years use the actual closing price. The amounts are stored only on your Umbrel. This is a what-if illustration, not financial advice.",
       "The actual value is tinted green when the year finished at or above the published 50% line, red when below.",
-      "Export CSV downloads this table with every line (0.1% to 99.9%) and the block height used for each year; its file name says it holds published values and their date."
+      "Export CSV downloads exactly the columns shown, with the block height used for each year; its file name says it holds published values and their date."
     ]
   };
   function helpBody(key) {
@@ -3238,11 +3274,13 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // app is global.
   window.PLApp = {
     buildYearEndCsv: buildYearEndCsv, modelCells: modelCells,
+    // v0.6.0 the year-end columns (chips on, ascending), shared by table and CSV
+    columns: plColumns,
     // v0.2.0 Refraction helpers, pure functions of their arguments (spec 6.9)
     rf: {
       buildYearEndCsv: buildYearEndCsvRf, modelCells: rfModelCells, tintClass: rfTintClass,
       pctTableData: pctTableData, lastCloseStats: lastCloseStats, milestones: rfMilestones,
-      falsifiability: rfFalsifiability, csvFileName: csvFileName
+      falsifiability: rfFalsifiability, csvFileName: csvFileName, columns: rfColumns
     },
     // v0.3.0 published values, for the boot-harness tests
     values: function () { return pubActive() ? "published" : "live"; },

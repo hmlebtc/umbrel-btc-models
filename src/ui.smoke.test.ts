@@ -306,8 +306,8 @@ test("the ladder constants carry the envelope pair first and last", () => {
     APP_JS.includes('var BAND_KEYS = ["p0001", "p005"') && APP_JS.includes('"p995", "p9999"]'),
     "APP_JS BAND_KEYS does not bracket the ladder with p0001 / p9999",
   );
-  assert.ok(APP_JS.includes('{ key: "p0001", label: "0.01%" }'), "CSV ladder missing the 0.01% column");
-  assert.ok(APP_JS.includes('{ key: "p9999", label: "99.99%" }'), "CSV ladder missing the 99.99% column");
+  assert.ok(APP_JS.includes('{ key: "p0001", pct: 0.01, label: "0.01%" }'), "CSV ladder missing the 0.01% column");
+  assert.ok(APP_JS.includes('{ key: "p9999", pct: 99.99, label: "99.99%" }'), "CSV ladder missing the 99.99% column");
 });
 
 test("prefs.bands defaults the envelope pair to off with no migration step", () => {
@@ -589,9 +589,14 @@ test("pre-v0.1.7 per-line prefs are left untouched (envelope keys default off)",
 // price + holdings inputs — no browser, and the builder itself is never
 // reimplemented in the test.
 
-type CsvBuilder = (model: unknown, series: unknown, holdings: unknown, endYear: number) => string;
-type ModelCells = (model: unknown, dec31Ms: number, scale: number) => string;
-type PLApp = { buildYearEndCsv?: CsvBuilder; modelCells?: ModelCells };
+// (v0.6.0) sel = the legend chip map (default: the saved chip state); cols = the
+// column list plColumns(model, sel) returns, which the table and the CSV share.
+type Sel = Record<string, boolean>;
+type Col = { key: string | null; label: string };
+type CsvBuilder = (model: unknown, series: unknown, holdings: unknown, endYear: number, sel?: Sel) => string;
+type ModelCells = (model: unknown, dec31Ms: number, scale: number, cols?: Col[]) => string;
+type Columns = (model: unknown, sel?: Sel) => Col[];
+type PLApp = { buildYearEndCsv?: CsvBuilder; modelCells?: ModelCells; columns?: Columns };
 
 // Evaluate the REAL APP_JS against thin window/document stubs and hand back the
 // pure helpers it publishes on window.PLApp. window.PLChart is absent here, so the
@@ -651,6 +656,16 @@ function evalAppModelCells(): ModelCells {
   assert.ok(typeof app.modelCells === "function", "window.PLApp.modelCells not exposed");
   return app.modelCells as ModelCells;
 }
+function evalAppColumns(): Columns {
+  const app = evalPLApp();
+  assert.ok(typeof app.columns === "function", "window.PLApp.columns not exposed");
+  return app.columns as Columns;
+}
+// Chip maps for the builders: every line on, and the classic four plus the 0.01%
+// floor rail (the six columns the table had before v0.6.0).
+const ALL_KEYS = ["p0001", "p005", "p025", "p10", "p165", "p25", "p50", "p75", "p835", "p90", "p975", "p995", "p9999"];
+const SEL_ALL: Sel = Object.fromEntries(ALL_KEYS.map((k) => [k, true]));
+const SEL_RAIL: Sel = { p0001: true, p025: true, p165: true, p835: true, p975: true };
 
 // A full (v0.1.7) fit carrying all thirteen percentile offsets, plus a legacy
 // four-key fit (only the classic 2.5/16.5/83.5/97.5) to prove legacy exports.
@@ -700,28 +715,31 @@ function at(arr: string[], i: number): string {
   return v;
 }
 
-test("CSV export: price-mode header lists all present percentiles ascending, Trend last", () => {
+test("CSV export: price-mode header lists the selected percentiles ascending, Trend after 50%", () => {
   const build = evalAppCsvBuilder();
-  const csv = build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045);
+  const csv = build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045, SEL_ALL);
   const { header } = csvLines(csv);
   assert.equal(
     header,
-    "Year,Actual close,0.01%,0.5%,2.5%,10%,16.5%,25%,50%,75%,83.5%,90%,97.5%,99.5%,99.99%,Trend",
+    "Year,Actual close,0.01%,0.5%,2.5%,10%,16.5%,25%,50%,Trend,75%,83.5%,90%,97.5%,99.5%,99.99%",
     "price-mode header mismatch",
   );
   // v0.1.7: the envelope pair brackets the percentile block on a 13-key fit
   assert.ok(header.indexOf(",0.01%,") >= 0, "0.01% column missing from a 13-key export");
-  assert.ok(header.indexOf(",99.99%,Trend") >= 0, "99.99% column missing (or misplaced) on a 13-key export");
+  assert.ok(header.endsWith(",99.99%"), "99.99% column missing (or misplaced) on a 13-key export");
+  // (v0.6.0) the default export follows the default chips: the classic four
+  assert.equal(csvLines(build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045)).header,
+    "Year,Actual close,2.5%,16.5%,Trend,83.5%,97.5%", "default chips");
 });
 
 test("CSV export: holdings-mode header adds BTC held and suffixes value columns", () => {
   const build = evalAppCsvBuilder();
-  const csv = build(CSV_MODEL_FULL, CSV_PRICES, HOLD_2, 2045);
+  const csv = build(CSV_MODEL_FULL, CSV_PRICES, HOLD_2, 2045, SEL_ALL);
   const { header } = csvLines(csv);
   assert.equal(
     header,
     "Year,BTC held,Actual value,0.01% value,0.5% value,2.5% value,10% value,16.5% value,25% value," +
-      "50% value,75% value,83.5% value,90% value,97.5% value,99.5% value,99.99% value,Trend value",
+      "50% value,Trend value,75% value,83.5% value,90% value,97.5% value,99.5% value,99.99% value",
     "holdings-mode header mismatch",
   );
 });
@@ -745,7 +763,8 @@ test("CSV export: prices render with exactly two decimals", () => {
   assert.equal(at(cells, 1), "29000.00", "2020 actual close should be 29000.00");
   const twoDp = /^\d+\.\d{2}$/;
   assert.ok(twoDp.test(at(cells, 1)), "actual close not 2-decimal: " + at(cells, 1));
-  assert.ok(twoDp.test(at(cells, -1)), "Trend not 2-decimal: " + at(cells, -1));
+  assert.ok(twoDp.test(at(cells, 4)), "Trend not 2-decimal: " + at(cells, 4));
+  assert.ok(twoDp.test(at(cells, -1)), "97.5% not 2-decimal: " + at(cells, -1));
 });
 
 test("CSV export: missing actuals are an empty field, not a dash", () => {
@@ -761,9 +780,9 @@ test("CSV export: missing actuals are an empty field, not a dash", () => {
 
 test("CSV export: a legacy four-key fit exports only its available percentiles", () => {
   const build = evalAppCsvBuilder();
-  const csv = build(CSV_MODEL_LEGACY, CSV_PRICES, NO_HOLD, 2045);
+  const csv = build(CSV_MODEL_LEGACY, CSV_PRICES, NO_HOLD, 2045, SEL_ALL);
   const { header, lines } = csvLines(csv);
-  assert.equal(header, "Year,Actual close,2.5%,16.5%,83.5%,97.5%,Trend", "legacy header should hold only the classic four + Trend");
+  assert.equal(header, "Year,Actual close,2.5%,16.5%,Trend,83.5%,97.5%", "legacy header should hold only the classic four + Trend");
   // and the absent percentiles never appear as columns
   for (const gone of ["0.01%", "0.5%", "10%", "25%", "50%", "75%", "90%", "99.5%", "99.99%"]) {
     assert.ok(header.indexOf(gone) === -1, "legacy header unexpectedly contains " + gone);
@@ -818,13 +837,13 @@ function colIndex(lines: string[], label: string): number {
 // 97.5% / Trend for a given year's row (price-mode column layout).
 function upperOverTrend(lines: string[], year: number): number {
   const cells = rowStarting(lines, year + ",");
-  return Number(at(cells, colIndex(lines, "97.5%"))) / Number(at(cells, -1));
+  return Number(at(cells, colIndex(lines, "97.5%"))) / Number(at(cells, colIndex(lines, "Trend")));
 }
 
 test("CSV export: quantileRegression columns come from the band lines and narrow over time", () => {
   const build = evalAppCsvBuilder();
-  const { lines: qr } = csvLines(build(CSV_MODEL_QR, CSV_PRICES, NO_HOLD, 2045));
-  const { lines: parallel } = csvLines(build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045));
+  const { lines: qr } = csvLines(build(CSV_MODEL_QR, CSV_PRICES, NO_HOLD, 2045, SEL_ALL));
+  const { lines: parallel } = csvLines(build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045, SEL_ALL));
 
   // parallel offsets: the 97.5% line keeps a CONSTANT multiple of the trend...
   const p2015 = upperOverTrend(parallel, 2015);
@@ -847,11 +866,11 @@ test("CSV export: quantileRegression columns come from the band lines and narrow
 
 test("CSV export: a quantileRegression record without bandLines falls back to the offsets", () => {
   const build = evalAppCsvBuilder();
-  const { header, lines: stale } = csvLines(build(CSV_MODEL_QR_STALE, CSV_PRICES, NO_HOLD, 2045));
-  const { lines: parallel } = csvLines(build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045));
+  const { header, lines: stale } = csvLines(build(CSV_MODEL_QR_STALE, CSV_PRICES, NO_HOLD, 2045, SEL_ALL));
+  const { lines: parallel } = csvLines(build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045, SEL_ALL));
   assert.equal(
     header,
-    "Year,Actual close,0.01%,0.5%,2.5%,10%,16.5%,25%,50%,75%,83.5%,90%,97.5%,99.5%,99.99%,Trend",
+    "Year,Actual close,0.01%,0.5%,2.5%,10%,16.5%,25%,50%,Trend,75%,83.5%,90%,97.5%,99.5%,99.99%",
     "stale quantileRegression record should still export every offset column",
   );
   assert.equal(
@@ -887,30 +906,58 @@ function theadLabels(rowId: string): string[] {
   return [...row.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => (m[1] ?? "").trim());
 }
 
-test("year-end table price-mode header leads the band block with 0.01%", () => {
+// (v0.6.0) The static header rows are only the page before the first render: the app
+// rewrites the active pair from the chips that are on. They carry the default chips.
+test("year-end table static price-mode header carries the default chips, Trend after 50%", () => {
   assert.deepEqual(
     theadLabels("ytHeadPrice"),
-    ["Year", "Actual close", "0.01%", "2.5%", "16.5%", "Trend", "83.5%", "97.5%"],
-    "price-mode header row does not match the spec 17 column order",
+    ["Year", "Actual close", "2.5%", "16.5%", "Trend", "83.5%", "97.5%"],
+    "price-mode header row does not match the default chips",
   );
 });
 
-test("year-end table holdings-mode header leads the band block with 0.01%", () => {
+test("year-end table static holdings-mode header carries the default chips, Trend after 50%", () => {
   assert.deepEqual(
     theadLabels("ytHeadHoldings"),
-    ["Year", "BTC", "Actual value", "0.01%", "2.5%", "16.5%", "Trend", "83.5%", "97.5%"],
-    "holdings-mode header row does not match the spec 17 column order",
+    ["Year", "BTC", "Actual value", "2.5%", "16.5%", "Trend", "83.5%", "97.5%"],
+    "holdings-mode header row does not match the default chips",
   );
 });
 
-test("year-end table help gains the verbatim floor-rail sentence", () => {
+test("year-end table help states the chip rule and keeps the floor-rail sentence", () => {
   const sentence =
-    "The 0.01% column is the model's floor rail - the line only two days in fifteen years have ever closed below.";
+    "The 0.01% line (under 'More bands') is the model's floor rail - the line only two days in fifteen years have ever closed below.";
   assert.ok(DASHBOARD_HTML.includes(sentence), "floor-rail help sentence missing or not verbatim");
-  // it is APPENDED: the v0.1.5 Export-CSV paragraph still precedes it
-  const csvIdx = DASHBOARD_HTML.indexOf("Export CSV downloads this table");
+  const csvIdx = DASHBOARD_HTML.indexOf("Export CSV downloads exactly the columns shown - the lines whose chips are on, in the same order, plus the trend");
   const railIdx = DASHBOARD_HTML.indexOf(sentence);
   assert.ok(csvIdx >= 0 && railIdx > csvIdx, "floor-rail copy did not land after the Export CSV paragraph");
+  assert.ok(!DASHBOARD_HTML.includes("not just the columns shown"), "the old superset wording survived");
+});
+
+test("plColumns: chips on and present, ascending, Trend placed right after the 50% position", () => {
+  const cols = evalAppColumns();
+  const labels = (m: unknown, sel: Sel): string => cols(m, sel).map((c) => c.label).join("|");
+  assert.equal(labels(CSV_MODEL_FULL, SEL_ALL), "0.01%|0.5%|2.5%|10%|16.5%|25%|50%|Trend|75%|83.5%|90%|97.5%|99.5%|99.99%");
+  assert.equal(labels(CSV_MODEL_FULL, { p9999: true, p0001: true }), "0.01%|Trend|99.99%");
+  assert.equal(labels(CSV_MODEL_FULL, { p50: true }), "50%|Trend", "Trend after a selected 50%");
+  assert.equal(labels(CSV_MODEL_FULL, { p75: true, p975: true }), "Trend|75%|97.5%", "only upper lines: Trend first");
+  assert.equal(labels(CSV_MODEL_FULL, { p025: true, p10: true }), "2.5%|10%|Trend", "only lower lines: Trend last");
+  assert.equal(labels(CSV_MODEL_FULL, {}), "Trend", "no chips: the Trend alone");
+  // a line the fit lacks is left out even when its chip is on
+  assert.equal(labels(CSV_MODEL_LEGACY, { p0001: true, p025: true, p9999: true }), "2.5%|Trend");
+  // the published trend (no bands) carries the Trend only, whatever the chips say
+  assert.equal(labels({ a: -17, n: 5.8, bandOffsets: {}, published: true }, SEL_ALL), "Trend");
+});
+
+test("CSV export: no chips on gives Year / Actual / Trend; published power law is the Published trend only", () => {
+  const build = evalAppCsvBuilder();
+  const none = csvLines(build(CSV_MODEL_FULL, CSV_PRICES, NO_HOLD, 2045, {}));
+  assert.equal(none.header, "Year,Actual close,Trend");
+  assert.equal(rowStarting(none.lines, "2020,").length, 3);
+  assert.equal(csvLines(build(CSV_MODEL_FULL, CSV_PRICES, HOLD_2, 2045, {})).header, "Year,BTC held,Actual value,Trend value");
+  const pub = { a: -17, n: 5.8, bandOffsets: {}, published: true, fittedAt: "2026-07-12T09:30:00.000Z" };
+  assert.equal(csvLines(build(pub, CSV_PRICES, NO_HOLD, 2045, SEL_ALL)).header, "Year,Actual close,Published trend");
+  assert.equal(csvLines(build(pub, CSV_PRICES, HOLD_2, 2045, SEL_ALL)).header, "Year,BTC held,Actual value,Published trend value");
 });
 
 // The rendered <td> cells of one year's model block: inner text plus the title
@@ -941,7 +988,8 @@ const DEC31_2030 = Date.UTC(2030, 11, 31);
 
 test("year-end row renders six model cells with the floor rail first and ordered values", () => {
   const modelCells = evalAppModelCells();
-  const cells = tdCells(modelCells(CSV_MODEL_FULL, DEC31_2030, 1));
+  const cols = evalAppColumns();
+  const cells = tdCells(modelCells(CSV_MODEL_FULL, DEC31_2030, 1, cols(CSV_MODEL_FULL, SEL_RAIL)));
   assert.equal(cells.length, 6, "expected 0.01% | 2.5% | 16.5% | Trend | 83.5% | 97.5%");
   // floor rail < 2.5% < 16.5% < trend < 83.5% < 97.5% — the gate's ordering check
   const vals = cells.map((_c, i) => cellUsd(cells, i));
@@ -955,19 +1003,17 @@ test("year-end row renders six model cells with the floor rail first and ordered
   for (const c of cells) assert.equal(c.title, null, "a populated column carried a fallback title");
 });
 
-test("a pre-0.1.7 model renders the floor-rail cell as an em-dash, without throwing", () => {
+test("a pre-0.1.7 model leaves out the floor-rail column it cannot evaluate, without throwing", () => {
   const modelCells = evalAppModelCells();
-  // CSV_MODEL_LEGACY is the four-key (2.5/16.5/83.5/97.5) shape a pre-0.1.7 record has
-  const cells = tdCells(modelCells(CSV_MODEL_LEGACY, DEC31_2030, 1));
-  assert.equal(cells.length, 6, "a legacy fit must still render all six column cells");
-  assert.equal(cellAt(cells, 0).text, "—", "the missing 0.01% column should render an em-dash");
-  assert.equal(
-    cellAt(cells, 0).title,
-    "available after the next model update",
-    "the em-dash cell is missing the explanatory title",
-  );
-  // everything else on the row renders normally
-  for (let i = 1; i < cells.length; i++) {
+  const cols = evalAppColumns();
+  // CSV_MODEL_LEGACY is the four-key (2.5/16.5/83.5/97.5) shape a pre-0.1.7 record has;
+  // (v0.6.0) a line the fit lacks is not a column, even with its chip on
+  const lc = cols(CSV_MODEL_LEGACY, SEL_RAIL);
+  assert.deepEqual(lc.map((c) => c.label), ["2.5%", "16.5%", "Trend", "83.5%", "97.5%"]);
+  const cells = tdCells(modelCells(CSV_MODEL_LEGACY, DEC31_2030, 1, lc));
+  assert.equal(cells.length, 5, "a legacy fit renders the five columns it has");
+  // every column on the row renders normally
+  for (let i = 0; i < cells.length; i++) {
     assert.notEqual(cellAt(cells, i).text, "—", "column " + i + " should still render on a legacy fit");
     assert.equal(cellAt(cells, i).title, null, "column " + i + " should not carry a fallback title");
   }
@@ -977,14 +1023,15 @@ test("the year-end table's floor rail follows the active band mode", () => {
   const modelCells = evalAppModelCells();
   // quantileRegression: the rail comes from its own fitted (then rearranged) line,
   // so it must differ from the parallel-offset value at the same date
-  const qr = tdCells(modelCells(CSV_MODEL_QR, DEC31_2030, 1));
-  const parallel = tdCells(modelCells(CSV_MODEL_FULL, DEC31_2030, 1));
+  const rail = evalAppColumns()(CSV_MODEL_FULL, SEL_RAIL);
+  const qr = tdCells(modelCells(CSV_MODEL_QR, DEC31_2030, 1, rail));
+  const parallel = tdCells(modelCells(CSV_MODEL_FULL, DEC31_2030, 1, rail));
   assert.notEqual(cellAt(qr, 0).text, cellAt(parallel, 0).text, "the rail ignored bandLines");
   // a stale quantileRegression record (no bandLines) falls back to the offsets
-  const stale = tdCells(modelCells(CSV_MODEL_QR_STALE, DEC31_2030, 1));
+  const stale = tdCells(modelCells(CSV_MODEL_QR_STALE, DEC31_2030, 1, rail));
   assert.equal(cellAt(stale, 0).text, cellAt(parallel, 0).text, "stale record did not fall back to the offsets");
   // holdings mode scales every column by the BTC amount
-  const scaled = tdCells(modelCells(CSV_MODEL_FULL, DEC31_2030, 2));
+  const scaled = tdCells(modelCells(CSV_MODEL_FULL, DEC31_2030, 2, rail));
   assert.ok(
     Math.abs(cellUsd(scaled, 0) - 2 * cellUsd(parallel, 0)) < 1e-6,
     "holdings scaling did not reach the floor-rail column",
