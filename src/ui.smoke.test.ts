@@ -934,12 +934,12 @@ test("year-end table help states the chip rule and keeps the floor-rail sentence
   assert.ok(!DASHBOARD_HTML.includes("not just the columns shown"), "the old superset wording survived");
 });
 
-test("plColumns: chips on and present, ascending, Trend placed right after the 50% position", () => {
+test("plColumns: chips on and present, ascending, Trend placed by value (here: the 50% offset is 0, a tie)", () => {
   const cols = evalAppColumns();
   const labels = (m: unknown, sel: Sel): string => cols(m, sel).map((c) => c.label).join("|");
   assert.equal(labels(CSV_MODEL_FULL, SEL_ALL), "0.01%|0.5%|2.5%|10%|16.5%|25%|50%|Trend|75%|83.5%|90%|97.5%|99.5%|99.99%");
   assert.equal(labels(CSV_MODEL_FULL, { p9999: true, p0001: true }), "0.01%|Trend|99.99%");
-  assert.equal(labels(CSV_MODEL_FULL, { p50: true }), "50%|Trend", "Trend after a selected 50%");
+  assert.equal(labels(CSV_MODEL_FULL, { p50: true }), "50%|Trend", "a tie puts the Trend after the line");
   assert.equal(labels(CSV_MODEL_FULL, { p75: true, p975: true }), "Trend|75%|97.5%", "only upper lines: Trend first");
   assert.equal(labels(CSV_MODEL_FULL, { p025: true, p10: true }), "2.5%|10%|Trend", "only lower lines: Trend last");
   assert.equal(labels(CSV_MODEL_FULL, {}), "Trend", "no chips: the Trend alone");
@@ -947,6 +947,42 @@ test("plColumns: chips on and present, ascending, Trend placed right after the 5
   assert.equal(labels(CSV_MODEL_LEGACY, { p0001: true, p025: true, p9999: true }), "2.5%|Trend");
   // the published trend (no bands) carries the Trend only, whatever the chips say
   assert.equal(labels({ a: -17, n: 5.8, bandOffsets: {}, published: true }, SEL_ALL), "Trend");
+});
+
+test("plColumns (v0.6.0): the Trend goes where its value falls on the fit's last data date, table and CSV alike", () => {
+  const cols = evalAppColumns();
+  const build = evalAppCsvBuilder();
+  const modelCells = evalAppModelCells();
+  const labels = (m: unknown, sel: Sel): string => cols(m, sel).map((c) => c.label).join("|");
+  const withP50 = (p50: number, p25 = -0.2): unknown => ({ ...CSV_MODEL_FULL, bandOffsets: { ...CSV_MODEL_FULL.bandOffsets, p25, p50 } });
+  // the median a little below the trend: the Trend comes after 50%
+  assert.equal(labels(withP50(-0.01), SEL_ALL), "0.01%|0.5%|2.5%|10%|16.5%|25%|50%|Trend|75%|83.5%|90%|97.5%|99.5%|99.99%");
+  // the median above the trend: the Trend comes before 50% (and after 25%)
+  assert.equal(labels(withP50(0.02), SEL_ALL), "0.01%|0.5%|2.5%|10%|16.5%|25%|Trend|50%|75%|83.5%|90%|97.5%|99.5%|99.99%");
+  // ... and before 25% too when that line also sits above it
+  assert.equal(labels(withP50(0.05, 0.01), SEL_ALL), "0.01%|0.5%|2.5%|10%|16.5%|Trend|25%|50%|75%|83.5%|90%|97.5%|99.5%|99.99%");
+  assert.equal(labels(withP50(0.02), { p50: true, p75: true }), "Trend|50%|75%");
+  // a tie: the Trend after the line
+  assert.equal(labels(withP50(0), { p50: true }), "50%|Trend");
+  // the CSV header and the table cells follow the same list, and every row reads low to high
+  const m = withP50(0.02);
+  const head = csvLines(build(m, CSV_PRICES, NO_HOLD, 2045, SEL_ALL)).header;
+  assert.equal(head, "Year,Actual close," + labels(m, SEL_ALL).split("|").join(","));
+  const cells = tdCells(modelCells(m, DEC31_2030, 1, cols(m, SEL_ALL)));
+  const vals = cells.map((_c, i) => cellUsd(cells, i));
+  for (let i = 1; i < vals.length; i++) assert.ok((vals[i - 1] as number) <= (vals[i] as number), "not ascending at " + i);
+  // quantile regression: the lines have their own slopes, so the place is taken on the
+  // fit's last data date (sample.end), not on 31 December of any year
+  const qr = (end: string): unknown => ({
+    a: -16.5, n: 5.7, fittedAt: "2026-07-12T09:30:00.000Z", bandMode: "quantileRegression", bandOffsets: CSV_MODEL_FULL.bandOffsets,
+    sample: { start: "2010-07-18", end },
+    // the 50% line minus the trend, in log10: -0.185 + 0.05 * log10(t) - below the trend
+    // before t = 10^3.7 days (2022-09), above it after
+    bandLines: { p25: { a: -16.7, n: 5.7 }, p50: { a: -16.685, n: 5.75 }, p75: { a: -16.3, n: 5.7 } },
+  });
+  const three = { p25: true, p50: true, p75: true };
+  assert.equal(labels(qr("2020-01-01"), three), "25%|50%|Trend|75%", "median below the trend on that date");
+  assert.equal(labels(qr("2026-07-10"), three), "25%|Trend|50%|75%", "median above the trend on that date");
 });
 
 test("CSV export: no chips on gives Year / Actual / Trend; published power law is the Published trend only", () => {

@@ -942,23 +942,36 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // The model columns of the year-end table and its CSV (v0.6.0): exactly the
   // percentile lines whose legend chip is on (sel, default the saved chip state
   // prefs.bands) AND that this fit has, ascending 0.01% -> 99.99%, with the Trend
-  // (no chip: it is always drawn, so always present) placed in order right after
-  // the 50% position - after every selected percentile <= 50% and before every one
-  // above it. A fit without bands (the published trend) gives the Trend alone; no
-  // chips on gives the Trend alone. Same list in both display modes - only the
-  // leading Year/BTC/Actual columns differ. Every cell goes through bandUsdAt(), so
-  // each column follows the active band mode like the chart does.
-  // { key: null } is the Trend; label is the column header (CSV and table alike).
+  // (no chip: it is always drawn, so always present) placed by VALUE: every listed
+  // line and the trend are evaluated on the fit's last data date and the Trend goes
+  // before the first line worth more than it (after every line worth the same or
+  // less, so a tie puts the Trend after), so the row reads low to high. A fit without
+  // bands (the published trend) gives the Trend alone; no chips on gives the Trend
+  // alone. Same list in both display modes - only the leading Year/BTC/Actual columns
+  // differ. Every cell goes through bandUsdAt(), so each column follows the active
+  // band mode like the chart does. { key: null } is the Trend; label is the column
+  // header (CSV and table alike).
   function plColumns(m, sel) {
     var on = sel || prefs.bands || {};
-    var lines = bandLinesOf(m), out = [], trend = false, i, c;
+    var lines = bandLinesOf(m), out = [], i, c;
     for (i = 0; i < CSV_PCTS.length; i++) {
       c = CSV_PCTS[i];
-      if (!trend && c.pct > 50) { out.push({ key: null, label: "Trend" }); trend = true; }
       if (on[c.key] === true && bandKeyPresent(m, lines, c.key)) out.push(c);
     }
-    if (!trend) out.push({ key: null, label: "Trend" });
+    var ms = plOrderMs(m), tv = bandUsdAt(m, ms, null), at = out.length;
+    if (isNum(tv)) {
+      for (i = 0; i < out.length; i++) {
+        var v = bandUsdAt(m, ms, out[i].key);
+        if (isNum(v) && v > tv) { at = i; break; }
+      }
+    }
+    out.splice(at, 0, { key: null, label: "Trend" });
     return out;
+  }
+  // The date the Trend is placed on: the fit's last data date (sample.end), else today.
+  function plOrderMs(m) {
+    var d = m && m.sample && typeof m.sample.end === "string" ? dateToMs(m.sample.end) : null;
+    return d != null ? d : utcDay(Date.now());
   }
   // The <th> cells of a column list (shared by every mode's header rows).
   function headCells(cols) {
@@ -1003,9 +1016,9 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // =========================================================================
   //  YEAR-END TABLE CSV EXPORT (v0.1.5, spec 14 — client-side, no API change)
   // =========================================================================
-  // Every power-law percentile line, ascending 0.01% -> 99.99% (pct is the level,
-  // used to place the Trend after the 50% position). plColumns() picks from this
-  // list the lines whose chip is on and that the fit has, for the table and the CSV.
+  // Every power-law percentile line, ascending 0.01% -> 99.99% (pct is the level).
+  // plColumns() picks from this list the lines whose chip is on and that the fit has,
+  // for the table and the CSV, and places the Trend among them by value.
   var CSV_PCTS = [
     { key: "p0001", pct: 0.01, label: "0.01%" },
     { key: "p005", pct: 0.5, label: "0.5%" },
@@ -1033,8 +1046,8 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // Pure CSV builder (spec 14): rows come only from (model, price series, holdings,
   // endYear, sel) - no DOM. Emits UTF-8 BOM + CRLF row endings. Columns: Year,
   // [BTC held in holdings mode], Actual close/value, then exactly the on-screen
-  // table's model columns (plColumns: the chips that are on, ascending, Trend after
-  // the 50% position). sel is the chip map (default: the saved chip state). In
+  // table's model columns (plColumns: the chips that are on, ascending, the Trend
+  // placed by value on the fit's last data date). sel is the chip map (default: the saved chip state). In
   // holdings mode every price column becomes holdings x price and its header gains
   // a " value" suffix.
   function buildYearEndCsv(m, series, holdings, endYear, sel) {
@@ -2980,7 +2993,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       "Practical effect on the projections: full-sample paints the widest funnel (hindsight stretches the extremes); point-in-time is tighter; quantile regression is different in kind - its funnel narrows over time, so far-future ceilings sit much closer to trend and floors much higher. Parallel bands assume Bitcoin stays as volatile as its whole history; the narrowing funnel assumes the calming trend of the last four cycles continues. Neither is a prediction."
     ],
     yearEndTable: [
-      "December 31st values for every year: past years show the actual closing price; every year shows what the current fit puts the trend and the percentile lines at on that date. The columns are the lines whose legend chips are switched on, lowest to highest, with the trend in its place after the 50% position: switch a chip on or off and the table follows at once. All model values are recomputed from live data at every refit, so this whole table shifts slightly as the fit updates. Years past ~2040 are shown faded - the model's own authors say not to lean on it out there.",
+      "December 31st values for every year: past years show the actual closing price; every year shows what the current fit puts the trend and the percentile lines at on that date. The columns are the lines whose legend chips are switched on, lowest to highest, with the trend placed where its value falls among them on the fit's last data date (on a tie it comes after the line): switch a chip on or off and the table follows at once. All model values are recomputed from live data at every refit, so this whole table shifts slightly as the fit updates. Years past ~2040 are shown faded - the model's own authors say not to lean on it out there.",
       "My holdings mode: enter how much BTC you expect to hold at the end of each year - one amount for every year, or per-year amounts if you plan to keep accumulating. The table then multiplies your holdings by each line's price for that year; past years use the actual closing price. The amounts are stored only on your Umbrel, behind its login. This is a what-if illustration, not financial advice.",
       "For years with an actual close, the actual value is tinted green when the year finished at or above the trend line, red when it finished below - the same above-or-below-trend read as the Deviation tile, year by year. For the year still in progress the comparison uses the trend at the date of the latest close, not December 31st. It is not a judgment of good or bad.",
       "Export CSV downloads exactly the columns shown - the lines whose chips are on, in the same order, plus the trend - with full-precision numbers, ready for Excel or any spreadsheet. In My holdings mode it exports your holdings and their values instead of prices.",

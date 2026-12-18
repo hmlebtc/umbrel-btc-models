@@ -642,7 +642,7 @@ test("CSV: Refraction header, file name, every ladder line (all chips on); the p
 
 // sha256 of v0.1.8's buildYearEndCsv on exactly these inputs, produced by running
 // the v0.1.8 (2a0dbd8) APP_JS itself. (v0.6.0) The export now follows the chips and
-// puts the Trend after the 50% position, so it is no longer byte-identical; with every
+// places the Trend by value (here: right after 50%, whose offset is 0), so it is no longer byte-identical; with every
 // chip on it must still hold exactly the v0.1.8 values: moving the Trend column back
 // to the end gives the v0.1.8 bytes.
 const V018_CSV = {
@@ -1703,7 +1703,7 @@ test("v0.6.0 help: the tables and the exports follow the chips", async () => {
   assert.match((help("pctTable") as string[]).join(" "), /whose legend chips are switched on, highest at the top/);
   const p = await boot({ model: "powerLaw" });
   const plY = ((p.app.help as (k: string) => string[])("yearEndTable")).join(" ");
-  assert.match(plY, /the trend in its place after the 50% position/);
+  assert.match(plY, /the trend placed where its value falls among them on the fit's last data date/);
   assert.ok(!plY.includes("not just the columns shown"));
 });
 

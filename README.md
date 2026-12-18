@@ -114,10 +114,13 @@ a pan, so double-clicking still works reliably and panning never eats an acciden
 Alongside the chart, a collapsible **year-end model table** lists every calendar year from 2010 through the
 configured projection end year. Since v0.6.0 its columns **follow the chart legend**: after **Year | Actual
 close** come exactly the percentile lines whose legend chips are switched on (and that the current fit
-has), sorted from lowest to highest, with **Trend** - which has no chip and is always drawn - in its place
-right after the 50% position. With the default chips that is **Year | Actual close | 2.5% | 16.5% | Trend |
+has), sorted from lowest to highest, with **Trend** - which has no chip and is always drawn - placed **by
+value**: every listed line and the trend are evaluated on the fit's last data date and Trend goes where it
+falls (after a line worth the same, on a tie), so every row reads low to high whatever the band mode. With
+the default chips that is **Year | Actual close | 2.5% | 16.5% | Trend |
 83.5% | 97.5%**; switching on, say, 0.01% and 50% gives **... | 0.01% | 2.5% | 16.5% | 50% | Trend | 83.5% |
-97.5%**, and with every chip off the table is **Year | Actual close | Trend**. Toggling a chip re-renders the
+97.5%** (Trend after 50% because the median sits at or below the trend on that date; a median above it
+puts Trend before 50%), and with every chip off the table is **Year | Actual close | Trend**. Toggling a chip re-renders the
 table at once, and because the chip state is saved in the browser the same columns come back after a reload.
 The "More bands" expander and the band-fill toggle hide no line, so they do not change the columns. Each row
 shows the actual stored closing price where one exists (the current year is marked as still in progress),
@@ -155,7 +158,7 @@ An **Export CSV** button in the table header downloads the whole table as an Exc
 entirely in your browser (no server round-trip): UTF-8 with a byte-order mark and CRLF line endings, named
 `btc-powerlaw-year-end_<fit date>.csv`. Since v0.6.0 the export carries **exactly the table's columns, in the
 same order** - Year, [BTC held], Actual close or value, then the lines whose chips are on, lowest to highest,
-with `Trend` right after the 50% position (before v0.6.0 it carried every percentile line with `Trend` last).
+with `Trend` placed by value as in the table (before v0.6.0 it carried every percentile line with `Trend` last).
 To export every line, switch every chip on. Values are raw numbers with no currency symbols or thousand separators (prices to
 two decimals, BTC amounts to up to eight), so they drop straight into a spreadsheet; in **My holdings** mode
 it exports your per-year BTC amounts and their values instead of prices.
