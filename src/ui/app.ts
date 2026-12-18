@@ -300,6 +300,29 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   }
   var trPrefs = loadTrPrefs();
 
+  // 100/50 display prefs (v0.6.0): the two lines' visibility and the fill between them
+  // (default on, as on Plan C's chart), under their own key like the other modes.
+  var EMA_PREF_KEY = "bpl.emaprefs.v1";
+  function loadEmaPrefs() {
+    var d = { lines: { emaLine: true, emaHalf: true }, fill: true };
+    try {
+      var raw = window.localStorage.getItem(EMA_PREF_KEY);
+      if (raw) {
+        var p = JSON.parse(raw);
+        if (p && typeof p.fill === "boolean") d.fill = p.fill;
+        if (p && p.lines && typeof p.lines === "object") {
+          if (typeof p.lines.emaLine === "boolean") d.lines.emaLine = p.lines.emaLine;
+          if (typeof p.lines.emaHalf === "boolean") d.lines.emaHalf = p.lines.emaHalf;
+        }
+      }
+    } catch (e) { /* ignore corrupt prefs */ }
+    return d;
+  }
+  function saveEmaPrefs() {
+    try { window.localStorage.setItem(EMA_PREF_KEY, JSON.stringify(emaPrefs)); } catch (e) { /* quota / private mode */ }
+  }
+  var emaPrefs = loadEmaPrefs();
+
   // =========================================================================
   //  STATE
   // =========================================================================
@@ -319,7 +342,11 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // Power trends (v0.5.0): trLive from /api/model.trends, trPub from
   // /api/model.published.trends (it needs the live block's anchor); both null when absent.
   var trLive = null, trPub = null;
-  var appliedTr = null;            // whether the page was last laid out for Trends
+  var appliedTr = null;            // the alternative layout last applied: "tr", "ema" or ""
+  // 100/50 (v0.6.0): the validated block from /api/model.ema10050 and its daily series
+  // from /api/ema10050 (loaded with every model reload, retried with backoff)
+  var emaRec = null, emaData = null, emaLoading = false, emaFails = 0, emaNextTry = 0, emaError = "";
+  var appliedEma = false, emaSent = null;
   var rfMilestoneCache = null;     // { key, jan:{year:usd}, oneM, hundredK }
   var lastEvents = [];             // the activity list, read by rfFitFailed()
   var priceSeries = [];   // [[ 'YYYY-MM-DD', usd, flag ], ...] held for the year-end table
@@ -345,6 +372,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     window.PLChart.setPrefs({ xMode: prefs.xMode, yMode: prefs.yMode, bandFill: prefs.bandFill, halvings: prefs.halvings, oscillator: prefs.oscillator, bands: prefs.bands });
     window.PLChart.setPrefs({ rfLines: rfPrefs.lines, rfBandFill: rfPrefs.bandFill });
     window.PLChart.setPrefs({ trLines: trPrefs.lines });
+    window.PLChart.setPrefs({ emaLines: emaPrefs.lines, emaFill: emaPrefs.fill });
     if (prefs.preset) window.PLChart.setPreset(prefs.preset);
     chartReady = true;
   }
@@ -361,6 +389,11 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     // pref; the Refraction zones have their own (default on).
     var tgb = $("tgBands");
     if (tgb) tgb.addEventListener("click", function () {
+      if (emaActive()) {
+        emaPrefs.fill = !emaPrefs.fill; saveEmaPrefs(); markToggles();
+        if (window.PLChart) window.PLChart.setPrefs({ emaFill: emaPrefs.fill });
+        return;
+      }
       if (rfActive()) {
         rfPrefs.bandFill = !rfPrefs.bandFill; saveRfPrefs(); markToggles();
         window.PLChart.setPrefs({ rfBandFill: rfPrefs.bandFill });
@@ -378,7 +411,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     markActiveMode(); markActiveRange(); markToggles();
     show("oscWrap", prefs.oscillator);
     wireLegend(); wireMoreBands(); wireExplain();
-    wireRfLegend(); wireModelSwitch(); wireTrControls();
+    wireRfLegend(); wireModelSwitch(); wireTrControls(); wireEmaControls();
   }
 
   // ---- band legend chips (v0.1.2) -----------------------------------------
@@ -465,12 +498,13 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   function applyExplain() {
     var open = !!prefs.explain;
     // (v0.2.0) one open/closed state, the panel of the active model
-    var rfm = rfActive(), trm = trActive();
-    show("explainPanel", open && !rfm && !trm);
+    var rfm = rfActive(), trm = trActive(), emm = emaActive();
+    show("explainPanel", open && !rfm && !trm && !emm);
     show("explainPanelRf", open && rfm);
     show("explainPanelTr", open && trm);
+    show("explainPanelEma", open && emm);
     var btn = $("explainToggle");
-    if (btn) btn.setAttribute("aria-controls", rfm ? "explainPanelRf" : (trm ? "explainPanelTr" : "explainPanel"));
+    if (btn) btn.setAttribute("aria-controls", rfm ? "explainPanelRf" : (trm ? "explainPanelTr" : (emm ? "explainPanelEma" : "explainPanel")));
     if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
     setText("explainChevron", open ? "▾" : "▸");
   }
@@ -517,7 +551,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     }
   }
   function markToggles() {
-    setTog("tgBands", rfActive() ? rfPrefs.bandFill : prefs.bandFill);
+    setTog("tgBands", emaActive() ? emaPrefs.fill : (rfActive() ? rfPrefs.bandFill : prefs.bandFill));
     setTog("tgHalvings", prefs.halvings);
     setTog("tgOsc", prefs.oscillator);
   }
@@ -563,6 +597,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       if (lastModel) renderMilestonesRf();
     }
     maybeRetryHeights(s);
+    maybeRetryEma();
 
     // model + prices are (re)fetched whenever the fit timestamp changes
     if (m && m.fittedAt && m.fittedAt !== lastFittedAt) {
@@ -579,6 +614,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     // (v0.4.0) the Record low / Stress row belongs to Refraction + Live refit only:
     // every other layout hides it here, before any path can return early
     if (!rfLiveActive()) hideRfExtraReadouts();
+    if (emaActive()) { renderReadoutsEma(s); return; }
     if (trActive()) { renderReadoutsTr(s); return; }
     if (rfActive()) { renderReadoutsRf(s); return; }
     if (pubActive()) { renderReadoutsPub(s); return; }
@@ -706,6 +742,8 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     rfLive = RF.readFit(res.data && res.data.refraction);
     readPublished(res.data);
     readTrends(res.data);
+    readEma(res.data);
+    if (!emaRec) emaData = null;
     markRfExtraLegend();
     renderModel(plModel());
     updateLegendAvailability(plModel());
@@ -724,6 +762,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
 
   function renderModel(m) {
     if (!m) return;
+    if (emaActive()) { renderEmaNotes(); return; }
     if (trActive()) { renderTrNotes(); return; }
     if (rfActive()) {
       renderRfNotes();
@@ -916,7 +955,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     show(tm.otherPrice, false);
     show(tm.otherHold, false);
     // (v0.3.0) the third pair of header rows: every pair but the active one stays hidden
-    var heads = ["ytHeadPrice", "ytHeadHoldings", "ytHeadRfPrice", "ytHeadRfHoldings", "ytHeadPubPrice", "ytHeadPubHoldings"];
+    var heads = ["ytHeadPrice", "ytHeadHoldings", "ytHeadRfPrice", "ytHeadRfHoldings", "ytHeadPubPrice", "ytHeadPubHoldings", "ytHeadEmaPrice", "ytHeadEmaHoldings"];
     for (var hi = 0; hi < heads.length; hi++) if (heads[hi] !== tm.headPrice && heads[hi] !== tm.headHold) show(heads[hi], false);
     show(tm.headPrice, !on);
     show(tm.headHold, on);
@@ -1109,6 +1148,8 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     if (!btn) return;
     btn.addEventListener("click", function () {
       if (!lastModel) { toast("No model yet — nothing to export", "info"); return; }
+      // (v0.6.0) the 100/50 year-end table: past and current years, chip-on columns
+      if (emaActive()) { emaExport("year-end"); return; }
       var rfx = rfCtx();
       var csv = rfx ? buildYearEndCsvRf(rfx, priceSeries, currentHoldings(), projEndYear())
                     : buildYearEndCsv(plModel(), priceSeries, currentHoldings(), projEndYear());
@@ -1163,7 +1204,8 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   function isoOrNull(v) { return (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && isNum(RF.dayMs(v))) ? v : null; }
   function pubReady() { return !!(pubPl && rfPub && pubModel); }
   function wantPub() { return !!(settingsCache && settingsCache.fitSource === "published"); }
-  function pubActive() { return wantPub() && pubReady(); }
+  // (v0.6.0) never in the 100/50 view: that model has no published values
+  function pubActive() { return wantPub() && pubReady() && !emaActive(); }
   // The Refraction set the page evaluates, and the power-law payload it draws from.
   function curRf() { return pubActive() ? rfPub : rfLive; }
   function plModel() { return pubActive() ? pubModel : lastModel; }
@@ -1648,6 +1690,17 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // a single code path for every model. cols is the model column list (v0.6.0: the
   // lines whose chip is on, in ascending order), the same list the CSV export uses.
   function tableModel() {
+    if (emaActive()) {
+      // (v0.6.0) past and current years only, each at its last close (no projections)
+      var d = emaData, ecols = emaColumns();
+      return {
+        cols: ecols, ema: true, firstYear: d.firstYear, lastYear: d.lastYear,
+        closeOf: function (y) { var r = emaRowOfYear(d, y); return r ? [r[0], r[1], 0] : null; },
+        cells: function (ms, sc, y) { return emaModelCells(d, y, sc, ecols); },
+        tint: function (y) { return emaTintClass(d, y); },
+        headPrice: "ytHeadEmaPrice", headHold: "ytHeadEmaHoldings", otherPrice: "ytHeadPrice", otherHold: "ytHeadHoldings"
+      };
+    }
     var rfx = rfCtx();
     if (rfx) {
       var rcols = rfColumns(rfx.fit);
@@ -2118,17 +2171,23 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // THE one place the mode-specific parts of the page are shown or hidden (v0.5.0):
   // the Trends-only elements with Trends, everything the other two modes own without
   // it. Called by applyMode() on every pass, so no switch path can leave one behind.
+  // (v0.6.0) the 100/50 view keeps the band-fill and oscillator toggles and the
+  // year-end table, and has its own readouts, legend and cycle table.
   var TR_ONLY = ["trQtyCtl", "trLegendMain", "trReadouts", "trStatsCard", "trProjCard", "chartTitleTr"];
-  var NOT_TR = ["roMain", "tgBands", "tgOsc", "moreBandsToggle", "milestonesCard", "yearTableCard", "chartTitleMain"];
-  function applyTrLayout(tr, rf) {
-    var i;
+  var EMA_ONLY = ["emaReadouts", "emaLegendMain", "emaCyclesCard", "chartTitleEma"];
+  var NOT_ALT = ["roMain", "moreBandsToggle", "milestonesCard", "chartTitleMain"];
+  var NOT_TR = ["tgBands", "tgOsc", "yearTableCard"];
+  function applyTrLayout(tr, rf, ema) {
+    var i, alt = tr || !!ema;
     for (i = 0; i < TR_ONLY.length; i++) show(TR_ONLY[i], tr);
+    for (i = 0; i < EMA_ONLY.length; i++) show(EMA_ONLY[i], !!ema);
+    for (i = 0; i < NOT_ALT.length; i++) show(NOT_ALT[i], !alt);
     for (i = 0; i < NOT_TR.length; i++) show(NOT_TR[i], !tr);
     show("oscWrap", !tr && !!prefs.oscillator);
-    show("moreBandsRow", !tr && !!prefs.moreBands);
-    show("plLegendMain", !tr && !rf); show("rfLegendMain", !tr && rf);
+    show("moreBandsRow", !alt && !!prefs.moreBands);
+    show("plLegendMain", !alt && !rf); show("rfLegendMain", !tr && rf);
     show("plLegendMore", !rf); show("rfLegendMore", rf);
-    if (tr) {
+    if (alt) {
       hideRfExtraReadouts();
       show("pctTableCard", false);
       show("pubBandsNote", false);
@@ -2141,6 +2200,296 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       chip.textContent = reason ? "Trends: " + (trLive ? "not available here" : "available after the next refit") : "";
       chip.title = reason;
     }
+    var er = (wantEma() && !ema && lastModel) ? emaUnavailableReason() : "";
+    var echip = $("emaNotReadyChip");
+    if (echip) {
+      echip.style.display = er ? "" : "none";
+      echip.textContent = er ? "100/50: " + (emaRec ? "loading" : "available after the next refit") : "";
+      echip.title = er;
+    }
+  }
+
+  // =========================================================================
+  //  100/50 MODEL (v0.6.0) — Plan C's 100-week EMA and the line 50% below it
+  // =========================================================================
+  // The page is in 100/50 mode only when the user asked for it (settings.model) AND
+  // /api/model carried a usable ema10050 block AND its daily series (/api/ema10050)
+  // is loaded. Every number comes from the server: the tiles and the cycle table from
+  // the stored block (computed at the last update), the chart, the year-end table and
+  // the daily CSV from the daily series. Nothing here is fitted, and nothing is
+  // published, so Values = Published does not apply in this mode (the pill is disabled
+  // with the reason; a saved Published choice keeps applying to the other models).
+  var EMA_NO_PUB = "The 100/50 model has no published values: it is computed from daily closes, so this view always shows the live computation. Your Values choice still applies to the other models.";
+  var EMA_KEYS = ["emaHalf", "emaLine"];   // ascending: the 50% line is always below the EMA
+  var EMA_LABEL = { emaHalf: "50% below", emaLine: "100-week EMA" };
+  function readEma(m) {
+    emaRec = null;
+    var e = m && m.ema10050, st = e && e.stats, a = st && st.asOf;
+    if (!e || !st || !a || !isNum(a.ema) || !isNum(a.close) || !isNum(a.lower) || !isNum(a.deviation)) return;
+    if (!isoOrNull(e.lastDate) || a.date !== e.lastDate || !Array.isArray(e.cycles) || !st.sample || !isNum(st.sample.days)) return;
+    if (!isNum(st.pctAbove) || !isNum(st.pctBelow) || !st.furtherBelow || !st.belowLower) return;
+    emaRec = e;
+  }
+  // The /api/ema10050 payload as the page keeps it: the arrays plus, per calendar year,
+  // the index of its last row (the year-end table's values).
+  function readEmaSeries(d) {
+    if (!d || !Array.isArray(d.dates) || !Array.isArray(d.closes) || !Array.isArray(d.ema)) return null;
+    var n = d.dates.length;
+    if (!n || d.closes.length !== n || d.ema.length !== n) return null;
+    var byYear = {}, first = null, last = null;
+    for (var i = 0; i < n; i++) {
+      var y = parseInt(String(d.dates[i]).slice(0, 4), 10);
+      if (!isNum(y)) return null;
+      byYear[y] = i;
+      if (first === null) first = y;
+      last = y;
+    }
+    return { dates: d.dates, closes: d.closes, ema: d.ema, priceSeries: d.priceSeries === "canonical" ? "canonical" : "coinmetrics",
+             start: String(d.dates[0]), end: String(d.dates[n - 1]), byYear: byYear, firstYear: first, lastYear: last };
+  }
+  async function loadEma() {
+    if (!emaRec) { emaData = null; return; }
+    emaLoading = true;
+    var res = await apiGet("/api/ema10050");
+    emaLoading = false;
+    var d = res.ok ? readEmaSeries(res.data) : null;
+    if (d) { emaData = d; emaFails = 0; emaError = ""; return; }
+    emaFails++;
+    emaNextTry = Date.now() + Math.min(300000, 10000 * Math.pow(2, emaFails - 1));
+    emaError = res.ok ? "malformed reply" : (res.error || "request failed");
+  }
+  function maybeRetryEma() {
+    if (!emaRec || emaData || emaLoading || Date.now() < emaNextTry) return;
+    loadEma().then(applyMode);
+  }
+  function wantEma() { return !!(settingsCache && settingsCache.model === "ema10050"); }
+  function emaReady() { return !!(emaRec && emaData); }
+  function emaActive() {
+    try { return wantEma() && emaReady(); } catch (e) { return false; }
+  }
+  function emaFitFailed() {
+    var fitAt = lastModel ? Date.parse(lastModel.fittedAt) : NaN;
+    if (!isNum(fitAt)) return false;
+    for (var i = 0; i < lastEvents.length; i++) {
+      var ev = lastEvents[i] || {}, msg = String(ev.msg || ""), at = Date.parse(ev.at);
+      if (msg.indexOf("100/50 model failed") !== 0) continue;
+      if (isNum(at) && at <= fitAt + 5000 && at >= fitAt - 15 * 60000) return true;
+    }
+    return false;
+  }
+  // Why the 100/50 pill is disabled ("" when it is available).
+  function emaUnavailableReason() {
+    if (emaReady()) return "";
+    if (!lastModel) return "Loading the 100/50 model…";
+    if (!emaRec) {
+      if (emaFitFailed()) return "Not available: the latest model update could not compute the 100/50 model (see Activity). It is tried again at every update.";
+      return "Not available yet: the 100/50 model appears after the next model update (" + (jobActive ? "running now" : "due next, or press Update model") +
+        "); the current model was computed without it.";
+    }
+    if (emaError) return "The 100/50 daily series could not be loaded (" + emaError + "); retrying.";
+    return "Loading the 100/50 daily series…";
+  }
+  // /api/status.ema10050 when it describes the shown block, else null.
+  function emaNow() {
+    var s = lastStatus && lastStatus.ema10050;
+    return (s && s.lastClose && emaRec && s.lastClose.date === emaRec.lastDate) ? s : null;
+  }
+  function fmtPct1(v) { return isNum(v) ? (v >= 0 ? "+" : "") + Number(v).toFixed(1) + "%" : "—"; }
+  function emaSeriesName(kind) { return kind === "canonical" ? "app price series (fallback)" : "Coin Metrics closes"; }
+  function emaStale() { var n = emaNow(); return n && isNum(n.staleDays) ? n.staleDays : 0; }
+
+  // ---- readouts: last close (Plan C's numbers), live spot in the sub-lines ----
+  function renderReadoutsEma() {
+    var e = emaRec;
+    if (!e) return;
+    var a = e.stats.asOf, st = e.stats, n = emaNow(), live = n && isNum(n.emaNow);
+    var on = "at the " + a.date + " close";
+    setText("ema_line", fmtUsdFull(a.ema));
+    setText("ema_line_sub", on + (live ? " · live today " + fmtUsdFull(n.emaNow) : ""));
+    setText("ema_half", fmtUsdFull(a.lower));
+    setText("ema_half_sub", "half the EMA, " + on + (live ? " · live today " + fmtUsdFull(n.lowerNow) : ""));
+    setText("ema_close", fmtUsdFull(a.close));
+    setText("ema_close_sub", a.date + staleSuffix(emaStale()) + " · " + emaSeriesName(e.priceSeries));
+    var dev = $("ema_dev"), dp = a.deviation * 100;
+    if (dev) { dev.textContent = fmtPct1(dp); dev.className = "ro-v " + (dp >= 0 ? "pos" : "neg"); }
+    setText("ema_dev_sub", "last close vs EMA" + (n && isNum(n.deviationNowPct) ? " · live spot " + fmtPct1(n.deviationNowPct) : ""));
+    setText("ema_share", Number(st.pctAbove).toFixed(1) + "% / " + Number(st.pctBelow).toFixed(1) + "%");
+    setText("ema_share_sub", "of " + fmtInt(st.sample.days) + " daily closes, " + st.sample.start + " to " + st.sample.end);
+    setText("ema_further", fmtInt(st.furtherBelow.count));
+    setText("ema_further_sub", Number(st.furtherBelow.pct).toFixed(1) + "% of those closes sat further below the EMA than the last close");
+    var bl = st.belowLower, more = bl.count - bl.dates.length;
+    setText("ema_belowHalf", fmtInt(bl.count));
+    setText("ema_belowHalf_sub", bl.count === 0 ? "no daily close since " + st.sample.start :
+      (bl.count === 1 ? "daily close: " : "daily closes: ") + bl.dates.join(", ") + (more > 0 ? " and " + more + " more" : ""));
+  }
+  function renderEmaNotes() {
+    var e = emaRec;
+    if (!e) return;
+    setText("bandModeNote", "100/50 (Plan C) · " + emaSeriesName(e.priceSeries) + " · through " + e.lastDate);
+    setText("emaExplainSource", e.priceSeries === "canonical" ?
+      "Coin Metrics closes - the series Plan C uses - were not available for the latest update, so the app used its own daily price series (daily averages, not closes): the EMA lands close to his, but the counts in the table can differ by a few days. " :
+      "Prices are Coin Metrics daily closes, the series Plan C uses, so the numbers match his. ");
+  }
+
+  // ---- the cycle lows table -----------------------------------------------
+  function emaCycleWindow(c) { return c.start.slice(0, 4) + "-" + c.end.slice(2, 4); }
+  function renderEmaCycles() {
+    var e = emaActive() ? emaRec : null;
+    if (!e) return;
+    var th = e.params && Array.isArray(e.params.thresholdsPct) ? e.params.thresholdsPct : [20, 30, 40, 50];
+    var head = '<th scope="col">Cycle low<span class="th-sub">window</span></th><th scope="col">Deepest close<span class="th-sub">vs EMA</span></th><th scope="col">Date<span class="th-sub">of the low</span></th>';
+    for (var i = 0; i < th.length; i++) head += '<th scope="col">&gt;' + esc(th[i]) + '%<span class="th-sub">days below</span></th>';
+    setHtml("emaCyclesHead", head);
+    var rows = "";
+    for (var j = 0; j < e.cycles.length; j++) {
+      var c = e.cycles[j];
+      rows += '<tr class="' + (c.inProgress ? "ema-prog" : "") + '"><th scope="row">' + esc(c.label) +
+        (c.inProgress ? '<span class="ema-tag" title="window still open: counted to ' + esc(c.to) + '">in progress</span>' : "") +
+        '<span class="th-sub">' + esc(emaCycleWindow(c)) + (c.inProgress ? ", to " + esc(c.to) : "") + "</span></th>" +
+        "<td>" + esc(fmtPct1(c.deepest.deviation * 100)) + "</td><td>" + esc(c.deepest.date) + "</td>";
+      for (var k = 0; k < c.daysBelow.length; k++) rows += "<td>" + esc(fmtInt(c.daysBelow[k])) + "</td>";
+      rows += "</tr>";
+    }
+    if (!e.cycles.length) rows = '<tr><td class="muted" colspan="' + (3 + th.length) + '">No cycle window has data yet.</td></tr>';
+    setHtml("emaCyclesRows", rows);
+    setText("emaCyclesFoot", "Windows: two calendar years every four years from 2014 (2014-15, 2018-19, 2022-23, 2026-27, then 2030-31 ...); the row is named after the month of its deepest close. " +
+      "Days below = daily closes more than that far below the 100-week EMA of the same day. In-sample history through " + e.lastDate + " (" + emaSeriesName(e.priceSeries) + "), not a forecast. Not financial advice.");
+  }
+
+  // ---- year-end table: past and current years at their last close ----------
+  function emaColumns(sel) {
+    var on = sel || emaPrefs.lines || {}, out = [];
+    for (var i = 0; i < EMA_KEYS.length; i++) if (on[EMA_KEYS[i]] === true) out.push({ key: EMA_KEYS[i], label: EMA_LABEL[EMA_KEYS[i]] });
+    return out;
+  }
+  // The year's last row of the series: [date, close, ema|null], or null.
+  function emaRowOfYear(d, y) {
+    var i = d && d.byYear ? d.byYear[y] : undefined;
+    if (i === undefined) return null;
+    return [String(d.dates[i]), d.closes[i], isNum(d.ema[i]) ? d.ema[i] : null];
+  }
+  function emaColValue(r, key) {
+    if (!r || !isNum(r[2])) return null;
+    return key === "emaHalf" ? r[2] * 0.5 : r[2];
+  }
+  function emaModelCells(d, y, scale, cols) {
+    var r = emaRowOfYear(d, y), out = "";
+    for (var i = 0; i < cols.length; i++) {
+      var v = emaColValue(r, cols[i].key);
+      out += v == null ? '<td title="no 100-week EMA on this date yet">—</td>' : "<td>" + esc(fmtUSD(v * scale)) + "</td>";
+    }
+    return out;
+  }
+  function emaTintClass(d, y) {
+    var r = emaRowOfYear(d, y);
+    if (!r || !isNum(r[1]) || !isNum(r[2])) return "";
+    return r[1] >= r[2] ? "yt-hi" : "yt-lo";
+  }
+  // Pure CSV builder: Year, [BTC held], Actual close/value, then the chip-on columns
+  // (50% below, 100-week EMA: low to high). One row per year of the series (past and
+  // current years only). BOM + CRLF, prices to two decimals, like every year-end export.
+  function buildYearEndCsvEma(d, holdings, sel) {
+    var mode = !!(holdings && holdings.enabled), cols = emaColumns(sel), i;
+    var header = ["Year"];
+    if (mode) header.push("BTC held");
+    header.push(mode ? "Actual value" : "Actual close");
+    for (i = 0; i < cols.length; i++) header.push(mode ? cols[i].label + " value" : cols[i].label);
+    var lines = [header.join(",")];
+    for (var y = d.firstYear; y <= d.lastYear; y++) {
+      var r = emaRowOfYear(d, y);
+      if (!r) continue;
+      var scale = mode ? holdingsForYear(y, holdings) : 1, row = [String(y)];
+      if (mode) row.push(fmtBtc(holdingsForYear(y, holdings)));
+      row.push(isNum(r[1]) ? (r[1] * scale).toFixed(2) : "");
+      for (i = 0; i < cols.length; i++) { var v = emaColValue(r, cols[i].key); row.push(v == null ? "" : (v * scale).toFixed(2)); }
+      lines.push(row.join(","));
+    }
+    return "﻿" + lines.join("\r\n");
+  }
+  // Pure: the daily series. Date, Close, the chip-on lines (low to high), then the
+  // deviation from the EMA in percent. Days before the first weekly close have empty cells.
+  function buildEmaDailyCsv(d, sel) {
+    var cols = emaColumns(sel), header = ["Date", "Close"], i, j;
+    for (i = 0; i < cols.length; i++) header.push(cols[i].label);
+    header.push("vs 100-week EMA (%)");
+    var lines = [header.join(",")];
+    for (j = 0; j < d.dates.length; j++) {
+      var c = d.closes[j], e = isNum(d.ema[j]) ? d.ema[j] : null, row = [String(d.dates[j]), isNum(c) ? c.toFixed(2) : ""];
+      for (i = 0; i < cols.length; i++) row.push(e == null ? "" : (cols[i].key === "emaHalf" ? e * 0.5 : e).toFixed(2));
+      row.push(e == null || !isNum(c) ? "" : ((c / e - 1) * 100).toFixed(2));
+      lines.push(row.join(","));
+    }
+    return "﻿" + lines.join("\r\n");
+  }
+  // Pure: the cycle lows table, every column, full detail.
+  function buildEmaCyclesCsv(e) {
+    var th = e.params && Array.isArray(e.params.thresholdsPct) ? e.params.thresholdsPct : [20, 30, 40, 50], i, j;
+    var header = ["Cycle low", "Window start", "Window end", "Counted to", "In progress", "Deepest close vs EMA (%)", "Date of the low", "Close that day", "100-week EMA that day"];
+    for (i = 0; i < th.length; i++) header.push("Days below EMA by more than " + th[i] + "%");
+    header.push("Daily closes in window");
+    var lines = [header.join(",")];
+    for (j = 0; j < e.cycles.length; j++) {
+      var c = e.cycles[j], dp = c.deepest || {};
+      var row = [csvText(c.label), c.start, c.end, c.to, c.inProgress ? "yes" : "no", isNum(dp.deviation) ? (dp.deviation * 100).toFixed(2) : "", dp.date || "",
+        isNum(dp.close) ? dp.close.toFixed(2) : "", isNum(dp.ema) ? dp.ema.toFixed(2) : ""];
+      for (i = 0; i < c.daysBelow.length; i++) row.push(String(c.daysBelow[i]));
+      row.push(isNum(c.days) ? String(c.days) : "");
+      lines.push(row.join(","));
+    }
+    return "﻿" + lines.join("\r\n");
+  }
+  // btc-100-50-<kind>_<last close date>.csv
+  function emaCsvName(kind, e) { return "btc-100-50-" + kind + "_" + (e && isoOrNull(e.lastDate) ? e.lastDate : isoDay(Date.now())) + ".csv"; }
+  function emaExport(kind) {
+    if (!emaActive()) { toast("No 100/50 model yet — nothing to export", "info"); return; }
+    var csv = kind === "cycles" ? buildEmaCyclesCsv(emaRec) : (kind === "daily" ? buildEmaDailyCsv(emaData) : buildYearEndCsvEma(emaData, currentHoldings()));
+    downloadCsv(csv, emaCsvName(kind, emaRec));
+  }
+
+  // ---- controls: legend chips and the two export buttons --------------------
+  function wireEmaControls() {
+    for (var i = 0; i < EMA_KEYS.length; i++) {
+      (function (key) {
+        var el = $("lg_" + key);
+        if (!el) return;
+        el.addEventListener("click", function () {
+          emaPrefs.lines[key] = !emaPrefs.lines[key];
+          saveEmaPrefs();
+          markEmaControls();
+          var patch = { emaLines: {} };
+          patch.emaLines[key] = emaPrefs.lines[key];
+          if (window.PLChart) window.PLChart.setPrefs(patch);
+          // the year-end table (and its CSV) and the daily CSV list the lines whose chip is on
+          renderYearTable();
+        });
+      })(EMA_KEYS[i]);
+    }
+    var cb = $("emaCyclesCsvBtn"), db = $("emaDailyCsvBtn");
+    if (cb) cb.addEventListener("click", function () { emaExport("cycles"); });
+    if (db) db.addEventListener("click", function () { emaExport("daily"); });
+    markEmaControls();
+  }
+  function markEmaControls() {
+    for (var i = 0; i < EMA_KEYS.length; i++) {
+      var el = $("lg_" + EMA_KEYS[i]);
+      if (el) el.setAttribute("aria-pressed", emaPrefs.lines[EMA_KEYS[i]] === true ? "true" : "false");
+    }
+  }
+  // data-ema / data-ema-aria wording, swapped like data-rf (the two modes never overlap).
+  function swapEmaText(on) {
+    if (!document.querySelectorAll) return;
+    var els = document.querySelectorAll("[data-ema]"), i, el;
+    for (i = 0; i < els.length; i++) {
+      el = els[i];
+      if (on) { if (el.emaOrig === undefined) el.emaOrig = el.textContent; el.textContent = el.getAttribute("data-ema"); }
+      else if (el.emaOrig !== undefined) { el.textContent = el.emaOrig; el.emaOrig = undefined; }
+    }
+    els = document.querySelectorAll("[data-ema-aria]");
+    for (i = 0; i < els.length; i++) {
+      el = els[i];
+      if (on) { if (el.emaAria === undefined) el.emaAria = el.getAttribute("aria-label"); el.setAttribute("aria-label", el.getAttribute("data-ema-aria")); }
+      else if (el.emaAria !== undefined) { el.setAttribute("aria-label", el.emaAria); el.emaAria = undefined; }
+    }
   }
 
   // ---- the switches (spec 6.1; v0.3.0 adds Values on the same mechanism) ----
@@ -2149,6 +2498,8 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     if (pl) pl.addEventListener("click", function () { setSwitch(SW_MODEL, "powerLaw"); });
     if (rfb) rfb.addEventListener("click", function () { if (!rfb.disabled) setSwitch(SW_MODEL, "refraction"); });
     if (trb) trb.addEventListener("click", function () { if (!trb.disabled) setSwitch(SW_MODEL, "trends"); });
+    var emb = $("model_ema10050");
+    if (emb) emb.addEventListener("click", function () { if (!emb.disabled) setSwitch(SW_MODEL, "ema10050"); });
     var lv = $("values_live"), pb = $("values_published");
     if (lv) lv.addEventListener("click", function () { setSwitch(SW_VALUES, "live"); });
     if (pb) pb.addEventListener("click", function () { if (!pb.disabled) setSwitch(SW_VALUES, "published"); });
@@ -2218,8 +2569,15 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   function markModelSwitch() {
     var on = rfActive(), reason = rfUnavailableReason();
     var tr = trActive(), trReason = trUnavailableReason();
-    var pl = $("model_powerLaw"), rfb = $("model_refraction"), trb = $("model_trends");
-    var plOn = !on && !tr;
+    var em = emaActive(), emReason = emaUnavailableReason();
+    var pl = $("model_powerLaw"), rfb = $("model_refraction"), trb = $("model_trends"), emb = $("model_ema10050");
+    var plOn = !on && !tr && !em;
+    if (emb) {
+      emb.className = "seg" + (em ? " seg-on" : "");
+      emb.setAttribute("aria-pressed", em ? "true" : "false");
+      emb.disabled = !!emReason;
+      if (emReason) emb.title = emReason; else emb.removeAttribute("title");
+    }
     if (pl) { pl.className = "seg" + (plOn ? " seg-on" : ""); pl.setAttribute("aria-pressed", plOn ? "true" : "false"); }
     if (rfb) {
       rfb.className = "seg" + (on ? " seg-on" : "");
@@ -2239,15 +2597,19 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     if (e) e.textContent = (val("cfg_model") === "refraction" && !rfReady() && lastModel && heightsLoaded) ?
       "Refraction is not available yet - the page shows the power law until it is." :
       ((val("cfg_model") === "trends" && !trReady() && lastModel && heightsLoaded) ?
-        "Trends are not available yet - the page shows the power law until they are." : "");
+        "Trends are not available yet - the page shows the power law until they are." :
+        ((val("cfg_model") === "ema10050" && !emaReady() && lastModel) ?
+          "The 100/50 model is not available yet - the page shows the power law until it is." : ""));
     var f = $("err_fitSource");
     if (f) f.textContent = (val("cfg_fitSource") === "published" && !pubReady() && lastModel) ?
-      "Published values are not available from this server - the page shows the live refit." : "";
+      "Published values are not available from this server - the page shows the live refit." :
+      ((val("cfg_fitSource") === "published" && emaActive()) ? "The 100/50 model has no published values - it shows the live computation; Published still applies to the other models." : "");
   }
   // The Values pill pair, the neutral "published" chip, and the controls the
   // published power law has nothing for (v0.3.0).
   function markValuesSwitch() {
-    var on = pubActive(), reason = pubUnavailableReason();
+    // (v0.6.0) the 100/50 model has no published values: Published is not offered there
+    var on = pubActive(), reason = emaActive() ? EMA_NO_PUB : pubUnavailableReason();
     var lv = $("values_live"), pb = $("values_published");
     if (lv) { lv.className = "seg" + (on ? "" : " seg-on"); lv.setAttribute("aria-pressed", on ? "false" : "true"); }
     if (pb) {
@@ -2386,7 +2748,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // Lay the page out for the active model. Cheap and idempotent: called whenever
   // an input to the decision changes (settings, model, heights, the pill, status).
   function applyMode() {
-    var on = false, pub = false, tr = false;
+    var on = false, pub = false, tr = false, ema = emaActive();
     try { on = rfActive(); } catch (e) { on = false; }
     try { pub = pubActive(); } catch (e2) { pub = false; }
     tr = trActive();
@@ -2394,9 +2756,12 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     markValuesSwitch();
     reflectModelNote();
     // (v0.5.0) every mode-specific part of the page, shown or hidden in one place
-    applyTrLayout(tr, on);
-    if (tr !== appliedTr) {
-      appliedTr = tr;
+    applyTrLayout(tr, on, ema);
+    var alt = tr ? "tr" : (ema ? "ema" : "");
+    // (v0.6.0) the 100/50 wording comes off before any other swap runs, and goes on after
+    if (appliedEma && !ema) swapEmaText(false);
+    if (alt !== appliedTr) {
+      appliedTr = alt;
       applyExplain();
       if (infoOpenBtn) closeInfo();
       if (window.PLChart && window.PLChart.resize) window.PLChart.resize();
@@ -2422,6 +2787,8 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     }
     if ((on !== appliedPubRf.on || pub !== appliedPubRf.pub) && on && pub) applyPubRfText();
     appliedPubRf = { on: on, pub: pub };
+    if (ema && !appliedEma) swapEmaText(true);
+    appliedEma = ema;
     // the published power law has no bands: their controls are disabled with the reason
     // (not in Trends, where they are hidden instead)
     var plPub = pub && !on && !tr;
@@ -2431,14 +2798,18 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     if (!(on && !pub)) hideRfExtraReadouts();
     if (window.PLChart && window.PLChart.setNow) window.PLChart.setNow(on ? rfNowRef() : null);
     if (window.PLChart && window.PLChart.setTrends) window.PLChart.setTrends(tr ? { set: curTr().set, q: trPrefs.q } : null);
-    if (window.PLChart && window.PLChart.setMode) window.PLChart.setMode(on ? "refraction" : (tr ? "trends" : "powerLaw"));
+    var emaNext = ema ? emaData : null;
+    if (window.PLChart && window.PLChart.setEma && emaNext !== emaSent) { emaSent = emaNext; window.PLChart.setEma(emaNext); }
+    if (window.PLChart && window.PLChart.setMode) window.PLChart.setMode(on ? "refraction" : (tr ? "trends" : (ema ? "ema10050" : "powerLaw")));
     markTrControls();
+    markEmaControls();
     renderRfNotes();
     if (lastModel) renderModel(lastModel);
     if (lastStatus) renderReadouts(lastStatus);
     renderPctTable();
     renderYearTable();
     renderTrTables();
+    renderEmaCycles();
   }
 
   function renderYearTable() {
@@ -2455,9 +2826,13 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     var mode = h.enabled;
     var html = "";
     var anyBeyond = false;
-    for (var y = 2010; y <= endY; y++) {
+    // (v0.6.0) a model may limit the rows (the 100/50 table has past and current years only)
+    var y0 = tm.firstYear != null ? tm.firstYear : 2010;
+    if (tm.lastYear != null) endY = tm.lastYear;
+    show("ytEmaNote", !!tm.ema);
+    for (var y = y0; y <= endY; y++) {
       var dec31 = Date.UTC(y, 11, 31);
-      var close = lastCloseOfYear(y);
+      var close = tm.closeOf ? tm.closeOf(y) : lastCloseOfYear(y);
       var actualPrice = close ? close[1] : null;
       var scale = mode ? holdingsForYear(y, h) : 1;
       // v0.1.4: only the actual close / value cell is tinted (green at/above trend,
@@ -2483,7 +2858,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
         else actualTd = "<td>—</td>";
         lead = "<td>" + y + "</td>" + actualTd;
       }
-      var cells = tm.cells(dec31, scale);
+      var cells = tm.cells(dec31, scale, y);
       var beyond = y > caution;
       if (beyond) anyBeyond = true;
       var rowCls = "yt-row" + (y === nowY ? " yt-now" : "") + (beyond ? " yt-beyond" : "");
@@ -2595,8 +2970,12 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     var okM = await loadModel();
     await loadHeights();
     await loadPrices();
+    await loadEma();
     applyMode();
-    if (userRefitPending && okM && lastModel && pubActive()) {
+    if (userRefitPending && okM && lastModel && emaActive()) {
+      userRefitPending = false;
+      toast("Model updated — 100-week EMA " + fmtUsdFull(emaRec.stats.asOf.ema) + " at the " + emaRec.lastDate + " close", "ok");
+    } else if (userRefitPending && okM && lastModel && pubActive()) {
       // (v0.3.0) the live refit ran, but the page shows the published values, which
       // a refit never moves: say so instead of quoting live numbers
       userRefitPending = false;
@@ -2631,7 +3010,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   }
   function renderEvents(list) {
     lastEvents = list || [];
-    if (!rfReady() || !trReady()) markModelSwitch();
+    if (!rfReady() || !trReady() || !emaReady()) markModelSwitch();
     var box = $("eventsList"), empty = $("eventsEmpty");
     if (!box) return;
     if (!list.length) { box.innerHTML = ""; if (empty) empty.style.display = "block"; return; }
@@ -2671,7 +3050,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     if (running) { jobEta = { base: cur.etaSeconds, at: Date.now() }; }
     if (running !== jobActive) {
       jobActive = running;
-      if (!rfReady() || !trReady()) markModelSwitch();
+      if (!rfReady() || !trReady() || !emaReady()) markModelSwitch();
       setJobRate(running ? 1000 : 5000);
       if (!running) onJobFinished(last || cur);
     }
@@ -2808,7 +3187,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     setV("cfg_spotPollMinutes", c.spotPollMinutes != null ? c.spotPollMinutes : 5);
     setV("cfg_projectionEndYear", c.projectionEndYear != null ? c.projectionEndYear : 2045);
     setV("cfg_bandMode", c.bandMode || "pointInTime");
-    var mv = (c.model === "refraction" || c.model === "trends") ? c.model : "powerLaw";
+    var mv = (c.model === "refraction" || c.model === "trends" || c.model === "ema10050") ? c.model : "powerLaw";
     setV("cfg_model", mv);
     SW_MODEL.form = mv;
     setV("cfg_fitSource", c.fitSource === "published" ? "published" : "live");
@@ -2852,7 +3231,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     if (!(s.spotPollMinutes >= 1 && s.spotPollMinutes <= 60)) e.spotPollMinutes = "1–60 minutes";
     if (!(s.projectionEndYear >= 2030 && s.projectionEndYear <= 2055)) e.projectionEndYear = "2030–2055";
     if (s.bandMode !== "pointInTime" && s.bandMode !== "fullSample" && s.bandMode !== "quantileRegression") e.bandMode = "invalid band mode";
-    if (s.model !== undefined && s.model !== "powerLaw" && s.model !== "refraction" && s.model !== "trends") e.model = "invalid model";
+    if (s.model !== undefined && s.model !== "powerLaw" && s.model !== "refraction" && s.model !== "trends" && s.model !== "ema10050") e.model = "invalid model";
     if (s.fitSource !== undefined && s.fitSource !== "live" && s.fitSource !== "published") e.fitSource = "invalid values source";
     if (s.sourceMode !== "auto" && s.sourceMode !== "manual") e.sourceMode = "invalid source mode";
     if (s.sourceMode === "manual") {
@@ -3017,10 +3396,41 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
   // Refraction wording of every popover. helpBody() picks the active model's copy;
   // keys without a Refraction entry are model-neutral and read the same in both.
   HELP.modelSwitch = [
-    "Switches the whole page between three views of Bitcoin's long-run price: the power law (price against calendar days since genesis), Plan C's Refraction model (price against block height, with lines that narrow over time) and Trends (six power trends of price and market cap on a calendar clock and a block-height clock, after Porkopolis Economics' power trend page). The chart, readouts, tables, CSV and help all follow the switch.",
-    "The choice is saved in the app's settings, so it follows you to every device. Switching never refits anything: all three are fitted at every update."
+    "Switches the whole page between four views of Bitcoin's long-run price: the power law (price against calendar days since genesis), Plan C's Refraction model (price against block height, with lines that narrow over time), Trends (six power trends of price and market cap on a calendar clock and a block-height clock, after Porkopolis Economics' power trend page) and 100/50 (Plan C's 100-week moving average of the weekly close and the line 50% below it). The chart, readouts, tables, CSV and help all follow the switch.",
+    "The choice is saved in the app's settings, so it follows you to every device. Switching never refits anything: all four are computed at every update."
   ];
-  HELP.model = "Which model the dashboard shows: the power law, Plan C's Refraction model, or the power trends. The same switch sits above the chart. All three are fitted at every update, so changing this never starts a refit.";
+  HELP.model = "Which model the dashboard shows: the power law, Plan C's Refraction model, the power trends, or Plan C's 100/50 model. The same switch sits above the chart. All four are computed at every update, so changing this never starts a refit.";
+  // (v0.6.0) 100/50 mode
+  HELP.emaLine = [
+    "The 100-week exponential moving average (EMA) of the weekly close - the red line - at the last daily close, the value Plan C quotes. The weekly close is the Sunday close (UTC); each week the average moves 2/101 of the way toward that week's close. On a weekday the value is what the open week would read if it closed at that day's price.",
+    "The sub-line adds today's live value: the same formula with the live price (the median of the exchanges, shown in the header) in place of a close. It moves with the price until the day closes."
+  ];
+  HELP.emaHalf = "Half of the 100-week EMA: the blue '50% below' line, at the last daily close (and live today in the sub-line). Since December 2013 Bitcoin has closed below it on one day only, 14 January 2015 - a record of the past, not a floor.";
+  HELP.emaClose = "The last completed daily close the 100/50 values are computed from, and its date. Coin Metrics daily closes are the series Plan C uses; if they are unavailable the app falls back to its own price series and says so here. Today's live price is not a close, so it is only used for the live values in the sub-lines.";
+  HELP.emaDev = "How far the last daily close sits from the 100-week EMA of the same day: close / EMA - 1. Negative is below the average. This is the figure Plan C quotes. The sub-line gives the same comparison for the live price against today's live EMA.";
+  HELP.emaShare = "The share of daily closes above and below the 100-week EMA of their day, counted over every close from 1 December 2013 to the last close (a close exactly on the EMA counts as below). This is history - it says how often price has sat above the line, not what it will do next.";
+  HELP.emaFurther = "How many daily closes since 1 December 2013 sat further below the 100-week EMA than the last close does - Plan C's '95 days, 2%' - and their share of all closes in that period. History, not a forecast.";
+  HELP.emaBelowHalf = "Daily closes since 1 December 2013 that fell below the 50% line, that is, more than 50% below the 100-week EMA of their day, with their dates. History, not a forecast.";
+  HELP.emaCycles = [
+    "One row per bear-market window: the deepest daily close relative to the 100-week EMA in the window, its date (the row is named after its month), and how many daily closes in the window were more than 20, 30, 40 and 50% below the EMA of their day.",
+    "The windows are the app's choice, because Plan C does not state his: two calendar years every four years from 2014 - 2014-15, 2018-19, 2022-23, 2026-27, then 2030-31 and so on. The window that holds the last close is cut there and marked 'in progress'; windows without data are left out. Other windows around the same lows give the same numbers.",
+    "Counted over past closes (in-sample history), not a forecast. Export CSV downloads the table with the window dates, the close and the EMA on the day of each low. Not financial advice."
+  ];
+  HELP.emaDaily = "Export daily CSV downloads the series the chart draws: every day's date and close, then the lines whose legend chips are switched on (50% below, then the 100-week EMA: low to high), then the close's distance from the EMA in percent. Prices to two decimals; days before the first weekly close have empty cells.";
+  var HELP_EMA = {
+    yearEndTable: [
+      "One row per year, past and current years only: the last daily close of each year (31 December, or the latest close for the year in progress), with the 100/50 lines on that day whose legend chips are switched on, low to high - 50% below, then the 100-week EMA. An EMA of future prices cannot be computed, so there are no projection rows.",
+      "My holdings mode: enter how much BTC you held, or expect to hold, at the end of each year; the table multiplies it by the close and by each line. The amounts are stored only on your Umbrel. This is a what-if illustration, not financial advice.",
+      "The actual value is tinted green when the year's last close sat at or above the 100-week EMA, red when below.",
+      "Export CSV downloads exactly the columns shown, in the same order, with two-decimal prices; in My holdings mode it exports your holdings and their values instead."
+    ],
+    bandMode: [
+      "Applies to the power-law model only: it chooses how the power law's percentile bands are measured. The 100/50 model has no bands - its two lines are computed from prices.",
+      "Changing it starts a refit of the power-law bands; it does not change anything in the 100/50 view."
+    ],
+    projectionEndYear: "How far the other views are drawn into the future. The 100/50 view has no projections: an EMA needs prices that have happened, so its chart and tables end at the last close.",
+    refitInterval: "How often the app refetches every data source and recomputes all four models, including the 100/50 lines and their statistics. Default 12 hours. The 100/50 values change once a new daily close arrives."
+  };
   // (v0.5.0) Trends mode
   HELP.trQuantity = "Price shows the daily close with the price trend on each clock. Market cap shows the daily market cap (the close times the coins outstanding at that day's block height) with the market cap trend on each clock, and the price trend on each clock times the coins outstanding (price x coins). The choice is remembered on this device; it changes nothing else.";
   HELP.trClose = "The last daily close the trends were fitted on, and its date. Trends are fitted on completed daily closes (Coin Metrics, the series the Refraction model uses), so today's live price is not part of them.";
@@ -3149,6 +3559,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     if (pub && rfm && HELP_PUB_RF[key] != null) body = HELP_PUB_RF[key];
     else if (pub && !rfm && HELP_PUB_PL[key] != null) body = HELP_PUB_PL[key];
     else if (trActive() && HELP_TR[key] != null) body = HELP_TR[key];
+    else if (emaActive() && HELP_EMA[key] != null) body = HELP_EMA[key];
     else body = (rfm && HELP_RF[key] != null) ? HELP_RF[key] : HELP[key];
     if (key === "valuesSwitch") body = valuesHelp();
     if (key === "modelSwitch" || key === "model") {
@@ -3156,8 +3567,11 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       if (reason) body = (Array.isArray(body) ? body : [body]).concat(["Refraction: " + reason]);
       var trReason = trUnavailableReason();
       if (trReason) body = (Array.isArray(body) ? body : [body]).concat(["Trends: " + trReason]);
+      var emReason = emaUnavailableReason();
+      if (emReason) body = (Array.isArray(body) ? body : [body]).concat(["100/50: " + emReason]);
     }
     if (key === "valuesSwitch" || key === "fitSource") {
+      if (emaActive()) body = (Array.isArray(body) ? body : [body]).concat(["100/50: " + EMA_NO_PUB]);
       var pr = pubUnavailableReason();
       if (pr) body = (Array.isArray(body) ? body : [body]).concat(["Published: " + pr]);
     }
@@ -3299,12 +3713,18 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     values: function () { return pubActive() ? "published" : "live"; },
     help: helpBody,
     // the page's current decision, for the boot-harness tests
-    mode: function () { return rfActive() ? "refraction" : (trActive() ? "trends" : "powerLaw"); },
+    mode: function () { return rfActive() ? "refraction" : (trActive() ? "trends" : (emaActive() ? "ema10050" : "powerLaw")); },
     unavailableReason: rfUnavailableReason,
     // v0.5.0 power trends: pure CSV builders and formatting, the file names, the reason
     tr: {
       statsCsv: buildTrStatsCsv, projCsv: buildTrProjCsv, csvName: trCsvName, fmtUsd: fmtTrUsd,
       unavailableReason: trUnavailableReason, current: function () { return trActive() ? curTr() : null; }
+    },
+    // v0.6.0 the 100/50 model: pure CSV builders, columns, file names, the reason
+    ema: {
+      yearEndCsv: buildYearEndCsvEma, dailyCsv: buildEmaDailyCsv, cyclesCsv: buildEmaCyclesCsv, columns: emaColumns,
+      readSeries: readEmaSeries, csvName: emaCsvName, unavailableReason: emaUnavailableReason,
+      current: function () { return emaActive() ? { rec: emaRec, data: emaData } : null; }
     }
   };
 

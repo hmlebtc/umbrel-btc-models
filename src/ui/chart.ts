@@ -155,6 +155,22 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
       TR_LINES.push({ off: L.key, trend: L.trend, q: L.q, pct: L.name, tip: L.name, color: L.color, dash: L.dash, w: L.w, def: L.def });
     }
   })();
+  // ---- 100/50 model (v0.6.0) ---------------------------------------------
+  // Plan C's two lines, computed by the server from daily closes (/api/ema10050) and
+  // looked up per UTC day: the 100-week EMA (red) and the line 50% below it (blue),
+  // with a light red fill between them. "off" = legend/pref key, as everywhere.
+  var EMA_LINES = [
+    { off: "emaLine", pct: "100-week EMA", tip: "100-week EMA", color: "#ef4444", dash: [], w: 2, def: true },
+    { off: "emaHalf", pct: "50% below", tip: "50% below", color: "#3b82f6", dash: [], w: 1.8, def: true }
+  ];
+  var EMA_FILLS = [{ lo: "emaHalf", hi: "emaLine", fill: "rgba(239,68,68,0.13)" }];
+  // oscillator guides: close / EMA at -20 / -30 / -40 / -50 %
+  var EMA_GUIDES = [
+    { r: 0.8, label: "-20%", color: "rgba(250,204,21,0.75)" },
+    { r: 0.7, label: "-30%", color: "rgba(251,146,60,0.8)" },
+    { r: 0.6, label: "-40%", color: "rgba(248,113,113,0.85)" },
+    { r: 0.5, label: "-50%", color: "rgba(59,130,246,0.9)" }
+  ];
   // The filled zones between ladder lines, cool to hot (spec 6.3). Unlike the
   // power-law pairs they do not depend on which lines are toggled on: they are the
   // model's zones, and the Band fill toggle switches them as a set.
@@ -204,6 +220,11 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
   prefs.rfLines = {};
   (function () { for (var i = 0; i < RF_LINES.length; i++) prefs.rfLines[RF_LINES[i].off] = RF_LINES[i].def; })();
   prefs.rfBandFill = true;
+  // (v0.6.0) the 100/50 series ({ start, n, close[], ema[] per UTC day, pts, lastMs }) and its prefs
+  var em = null;
+  prefs.emaLines = { emaLine: true, emaHalf: true };
+  prefs.emaFill = true;
+  var plMax = Date.UTC(2045, 11, 31);   // the power-law / Refraction / Trends domain end
   var fullMin = Date.UTC(2010, 6, 18), fullMax = Date.UTC(2045, 11, 31);
   var view = { min: fullMin, max: fullMax };   // visible time window (ms)
   var todayMs = utcMidnight(Date.now());
@@ -411,8 +432,9 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
     trMc = { src: prices, hm: hm, set: tr.set, pts: pts, prov: prov };
     return trMc;
   }
-  function series() { return (trOn() && tr.q === "marketCap") ? trMcSeries().pts : prices; }
-  function provPoint() { return (trOn() && tr.q === "marketCap") ? trMcSeries().prov : provisional; }
+  // (v0.6.0) the 100/50 view draws the closes its EMA was computed on, no provisional ring
+  function series() { return emaOn() ? em.pts : ((trOn() && tr.q === "marketCap") ? trMcSeries().pts : prices); }
+  function provPoint() { return emaOn() ? null : ((trOn() && tr.q === "marketCap") ? trMcSeries().prov : provisional); }
 
   // =========================================================================
   //  ACTIVE MODEL — the one indirection between "which model" and the drawing
@@ -707,7 +729,67 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
     cautionText: function () { return null; }
   };
 
-  function am() { return rfOn() ? RF_MODEL : (trOn() ? TR_MODEL : PL_MODEL); }
+  // (v0.6.0) 100/50: two looked-up lines, one fill, guides at -20..-50 %, no hatch.
+  function emaOn() { return !!(mode === "ema10050" && em && model); }
+  function emaDay(ms) { return em ? Math.floor((utcMidnight(ms) - em.start) / DAY) : -1; }
+  function emaValueAt(ms, key) {
+    var d = emaDay(ms);
+    if (!(d >= 0 && d < em.n)) return NaN;
+    var e = em.ema[d];
+    if (!(e > 0)) return NaN;
+    return key === "emaHalf" ? e * 0.5 : (key === "emaLine" ? e : NaN);
+  }
+  function emaVisible(key) { return prefs.emaLines[key] === true && (key === "emaLine" || key === "emaHalf"); }
+  var EMA_MODEL = {
+    lines: EMA_LINES,
+    visible: emaVisible,
+    valueAt: emaValueAt,
+    centerAt: function (ms) { return emaValueAt(ms, "emaLine"); },
+    drawCenter: false,
+    fillOn: function () { return prefs.emaFill; },
+    fills: function () { return EMA_FILLS; },
+    envelope: function () {
+      var showLo = emaVisible("emaHalf") || prefs.emaFill, showHi = emaVisible("emaLine") || prefs.emaFill;
+      return function (ms) {
+        var e = emaValueAt(ms, "emaLine");
+        return [showLo ? e * 0.5 : (showHi ? e : NaN), showHi ? e : (showLo ? e * 0.5 : NaN)];
+      };
+    },
+    oscRange: function () { return { lo: 0.45, hi: 1.25 }; },
+    // the 2010-13 closes ran up to ~10x the EMA; capping the top at +100% keeps the
+    // -20..-50% guides readable (higher points run off the top edge, clipped)
+    oscCapHi: 2,
+    oscBaseLabel: "EMA",
+    oscGuides: function (ctx) {
+      for (var i = 0; i < EMA_GUIDES.length; i++) oscGuide(ctx, EMA_GUIDES[i].r, EMA_GUIDES[i].color, [3, 3], EMA_GUIDES[i].label);
+    },
+    tipRows: function (ms, pricePt) {
+      var rows = [], e = emaValueAt(ms, "emaLine");
+      rows.push(row("Date", fmtDate(ms) + (isFinite(e) && new Date(utcMidnight(ms)).getUTCDay() === 0 ? "  (Sunday: weekly close)" : ""), C.axis));
+      if (pricePt) {
+        rows.push(row("Close", fmtUSD(pricePt.v), C.price));
+        var ep = emaValueAt(pricePt.t, "emaLine");
+        if (ep > 0) {
+          var dev = (pricePt.v / ep - 1) * 100;
+          rows.push(row("vs EMA", (dev >= 0 ? "+" : "") + dev.toFixed(1) + "%", dev >= 0 ? C.outer : C.inner));
+        }
+      }
+      var items = [], vi;
+      for (vi = 0; vi < EMA_LINES.length; vi++) {
+        var bl = EMA_LINES[vi];
+        if (!emaVisible(bl.off)) continue;
+        var v = emaValueAt(ms, bl.off);
+        if (isFinite(v)) items.push({ label: bl.tip, val: v, color: bl.color });
+      }
+      if (!items.length && !isFinite(e)) rows.push(row("100-week EMA", "— (no close)", C.axis));
+      items.sort(function (a, b) { return b.val - a.val; });
+      for (vi = 0; vi < items.length; vi++) rows.push(row(items[vi].label, fmtUSD(items[vi].val), items[vi].color));
+      return rows;
+    },
+    cautionText: function () { return null; }
+  };
+
+  function am() { return rfOn() ? RF_MODEL : (trOn() ? TR_MODEL : (emaOn() ? EMA_MODEL : PL_MODEL)); }
 
   // =========================================================================
   //  AUTOSCALE — choose the price y-domain that fits the current view
@@ -759,6 +841,7 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
       if (r > 0 && r < lo) lo = r;
       if (r > hi) hi = r;
     }
+    if (A.oscCapHi && hi > A.oscCapHi) hi = A.oscCapHi;
     var lgLo = log10(lo) - 0.08, lgHi = log10(hi) + 0.08;
     oscDom = { min: Math.pow(10, lgLo), max: Math.pow(10, lgHi) };
   }
@@ -1300,7 +1383,7 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
     // with x, so the guide becomes a per-x CURVE (rearranged band value / trend).
     var A = am();
     oscLabelYs = null;   // label collision list; the Refraction guides opt in
-    oscGuide(ctx, 1, "rgba(236,236,236,0.4)", []);
+    oscGuide(ctx, 1, "rgba(236,236,236,0.4)", [], A.oscBaseLabel || null);
     A.oscGuides(ctx);
     // ratio line, coloured green below 1 / red above 1
     ctx.save();
@@ -1330,15 +1413,16 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
     }
   }
 
-  // One flat oscillator guide at ratio r, labelled in the left gutter.
-  function oscGuide(ctx, r, col, dash) {
+  // One flat oscillator guide at ratio r, labelled in the left gutter (label: optional
+  // text instead of the ratio, v0.6.0).
+  function oscGuide(ctx, r, col, dash, label) {
     var gy = oscToPx(r);
     if (gy < G.ot || gy > G.ot + G.oh) return;
     ctx.save(); ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(G.ml, gy); ctx.lineTo(G.ml + G.mw, gy); ctx.stroke(); ctx.restore();
     ctx.fillStyle = col; ctx.font = "9px ui-monospace, monospace";
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
-    ctx.fillText(r === 1 ? "1.0x" : (trimNum(r) + "x"), G.ml - 6, gy);
+    ctx.fillText(label ? label : (r === 1 ? "1.0x" : (trimNum(r) + "x")), G.ml - 6, gy);
   }
 
   // One oscillator guide CURVE for a separately-sloped percentile line: its
@@ -1596,12 +1680,21 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
       projEnd: (m.projection && m.projection.endYear) || 2045,
       caution: (m.projection && m.projection.cautionAfterYear) || 2040
     };
-    fullMax = Date.UTC(model.projEnd, 11, 31);
+    plMax = Date.UTC(model.projEnd, 11, 31);
     if (m.sample && m.sample.start) fullMin = Math.min(fullMin, parseDay(m.sample.start));
-    // if the current preset spans the full domain, re-anchor its end
-    if (prefs.preset === "full") view = { min: fullMin, max: fullMax };
-    else clampViewToDomain();
+    refreshDomain();
     scheduleDraw();
+  }
+  // (v0.6.0) The domain ends at the projection end year, except in the 100/50 view: an
+  // EMA has no future values, so there it ends four months after the last close (or
+  // today). The full preset re-anchors; any other preset is re-applied; a free view is
+  // clamped.
+  function refreshDomain() {
+    todayMs = utcMidnight(Date.now());
+    fullMax = (mode === "ema10050" && em) ? Math.max(em.lastMs, todayMs) + 120 * DAY : plMax;
+    if (prefs.preset === "full") view = { min: fullMin, max: fullMax };
+    else if (prefs.preset) applyPreset(prefs.preset);
+    else clampViewToDomain();
   }
 
   function setPrices(p) {
@@ -1630,7 +1723,7 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
     var presetChanged = next.preset !== undefined && next.preset !== prefs.preset;
     for (var k in next) {
       if (!Object.prototype.hasOwnProperty.call(next, k)) continue;
-      if ((k === "bands" || k === "rfLines" || k === "trLines") && next[k] && typeof next[k] === "object") {
+      if ((k === "bands" || k === "rfLines" || k === "trLines" || k === "emaLines") && next[k] && typeof next[k] === "object") {
         // merge onto the existing per-line visibility map rather than replacing it
         var nb = {}, cur = prefs[k] || {};
         for (var bk in cur) { if (Object.prototype.hasOwnProperty.call(cur, bk)) nb[bk] = cur[bk]; }
@@ -1685,8 +1778,36 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
   // "powerLaw" | "refraction". Honoured only while the fit and the heights exist
   // (rfOn()); otherwise the power-law drawing stays in place.
   function setMode(name) {
-    mode = name === "refraction" ? "refraction" : (name === "trends" ? "trends" : "powerLaw");
+    var next = name === "refraction" ? "refraction" : (name === "trends" ? "trends" : (name === "ema10050" ? "ema10050" : "powerLaw"));
+    var changed = next !== mode;
+    mode = next;
     hover = null; hideTooltip();
+    if (changed) refreshDomain();
+    scheduleDraw();
+  }
+  // (v0.6.0) The 100/50 daily series (the /api/ema10050 payload: dates, closes, ema) or
+  // null. Used only in mode "ema10050"; without it the power-law drawing stays.
+  function setEma(d) {
+    em = null;
+    var dates = d && d.dates, closes = d && d.closes, emas = d && d.ema;
+    if (dates && closes && emas && dates.length && dates.length === closes.length && dates.length === emas.length) {
+      var start = parseDay(dates[0]), last = parseDay(dates[dates.length - 1]);
+      if (isFinite(start) && isFinite(last) && last >= start) {
+        var n = Math.round((last - start) / DAY) + 1, ce = [], ee = [], pts = [];
+        for (var i = 0; i < n; i++) { ce.push(NaN); ee.push(NaN); }
+        for (var j = 0; j < dates.length; j++) {
+          var t = parseDay(dates[j]), k = Math.round((t - start) / DAY);
+          if (!(k >= 0 && k < n) || !(closes[j] > 0)) continue;
+          ce[k] = closes[j];
+          ee[k] = (typeof emas[j] === "number" && emas[j] > 0) ? emas[j] : NaN;
+          pts.push({ t: t, v: closes[j], flag: 0 });
+        }
+        em = { start: start, n: n, close: ce, ema: ee, pts: pts, lastMs: last };
+        fullMin = Math.min(fullMin, start);
+      }
+    }
+    hover = null; hideTooltip();
+    refreshDomain();
     scheduleDraw();
   }
   // (v0.5.0) The trends set to draw ({ set: TR.makeSet(...), q: "price" | "marketCap" })
@@ -1713,6 +1834,7 @@ export const CHART_JS: string = String.raw`/* PLCHART_ENGINE */
     setNow: setNow,
     setMode: setMode,
     setTrends: setTrends,
+    setEma: setEma,
     _columnCache: columnCache,
     fmtUSD: fmtUSD
   };
