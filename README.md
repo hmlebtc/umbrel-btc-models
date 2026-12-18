@@ -626,8 +626,13 @@ day's finalized close to the canonical store shortly after 00:20 UTC each day.
 ## Install on Umbrel
 
 1. On your Umbrel, go to **Settings → App Store → Add a community app store**.
-2. Enter this repo's URL: `https://github.com/hmlebtc/umbrel-btc-powerlaw-model`.
+2. Enter this repo's URL: `https://github.com/hmlebtc/umbrel-btc-models`.
 3. Open the new "BTC Power Law Model App Store" and install **BTC Power Law Model**.
+
+> **Repository renamed:** this repository was renamed from `hmlebtc/umbrel-btc-powerlaw-model` to
+> `hmlebtc/umbrel-btc-models`. GitHub redirects the old URL, so an app store added with it keeps working;
+> new installs should use the URL above. The Docker image name is unchanged
+> (`ghcr.io/hmlebtc/umbrel-btc-powerlaw-model`), as are the app id, the store id and the port.
 
 > **Note for anyone running their own fork/build:** GHCR packages default to **private**. If you publish
 > your own image via the [release process](#release-process) below, go to the package's settings on

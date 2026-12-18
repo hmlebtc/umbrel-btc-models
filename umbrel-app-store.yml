@@ -3,7 +3,7 @@
 #
 # Operators add this store to their Umbrel via:
 #   Settings → App Stores → Add App Store
-#   → https://github.com/hmlebtc/umbrel-btc-powerlaw-model
+#   → https://github.com/hmlebtc/umbrel-btc-models
 # Umbrel then walks each top-level directory of this repo looking for
 # umbrel-app.yml manifests. The app dir name must be prefixed with the
 # `id` below - here that's `hmlebtc-powerlaw-model/`.

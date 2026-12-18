@@ -8,7 +8,7 @@ category: finance
 name: BTC Power Law Model
 version: "0.5.0"
 tagline: Bitcoin power law and Refraction models, refit from live data by default, projected to 2045
-icon: https://raw.githubusercontent.com/hmlebtc/umbrel-btc-powerlaw-model/main/assets/icon-512.png
+icon: https://raw.githubusercontent.com/hmlebtc/umbrel-btc-models/main/assets/icon-512.png
 # Umbrel renders the description literally - each paragraph is one physical
 # line, one after another with no blank line between them. Do not soft-wrap.
 description: |
@@ -16,9 +16,9 @@ description: |
   Both models refit automatically every 12 hours (configurable) and on demand via a dashboard button with a live progress bar, step label, and ETA. The power law's input is a daily USD price history amalgamated from multiple free, keyless APIs (blockchain.info, Bitstamp, Binance, Kraken, mempool.space) cross-checked against each other, plus a live spot price - the median of several exchanges - folded in as a provisional point for today until the day's real close is available. The Refraction model additionally needs the block height of each daily close, taken from Coin Metrics (which also supplies the daily closes the author used), cross-checked against mempool.space, with Blockstream, mempool.space and blockchain.info supplying the live chain tip and a bundled snapshot as a last resort.
   The power law view is an OLS regression plotted with price and trend, thirteen individually toggleable residual-percentile lines in three band modes (full-sample, point-in-time, or quantile regression), halving markers, and a projection out to 2045 with the model author's own stated ~2040 validity horizon called out visually. The Refraction view draws nine percentile lines from 0.1% to 99.9% - a 5% anchor line that never bends, with the upper lines converging toward it as the chain grows - adds a percentile table for today and one, three and five years ahead, and carries its own year-end table, milestones and explainers. Readout cards surface fair value, deviation, current percentile and the fitted parameters, each with a built-in (i) explainer; a settings drawer, source health chips, and an activity feed round out the dashboard. Both models are curve fits calibrated on past data; a clean-looking chart is not proof of a predictive law - read the README's "Limitations & honest caveats" section before treating any of this as investment advice. Not financial advice.
 developer: hmlebtc
-website: https://github.com/hmlebtc/umbrel-btc-powerlaw-model
-repo: https://github.com/hmlebtc/umbrel-btc-powerlaw-model
-support: https://github.com/hmlebtc/umbrel-btc-powerlaw-model/issues
+website: https://github.com/hmlebtc/umbrel-btc-models
+repo: https://github.com/hmlebtc/umbrel-btc-models
+support: https://github.com/hmlebtc/umbrel-btc-models/issues
 # Host port Umbrel publishes the app on - must be unique across all
 # installed apps. The daemon listens on 3013 inside the container
 # (docker-compose APP_PORT / BPL_HTTP_PORT); only this host-facing port
@@ -29,7 +29,7 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 submitter: hmlebtc
-submission: https://github.com/hmlebtc/umbrel-btc-powerlaw-model
+submission: https://github.com/hmlebtc/umbrel-btc-models
 releaseNotes: |
   v0.5.0 - a third mode, Trends: six power trends of price and market cap, with their statistics.
 
