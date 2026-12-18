@@ -22,11 +22,13 @@ import { fit } from './model.js';
 import { REFRACTION_MIN_POINTS, fitRefraction, walkForwardStressAsync, type RefractionStress } from './refraction.js';
 import { buildRefractionSample, sampleChecksum, staleDaysOf } from './refractionView.js';
 import { fitTrends } from './trends.js';
+import { buildEmaSample, emaRecordOf } from './ema10050View.js';
 import { PriceStore, resolveRecentDay, type RecentCandidate } from './priceStore.js';
 import { isSourceEnabled, type SourceRegistry } from './sources/types.js';
 import type { SpotAggregator } from './spot.js';
 import type {
   DailyObservation,
+  Ema10050Record,
   FitRecord,
   Job,
   JobKind,
@@ -231,7 +233,9 @@ export const HEIGHT_FETCH_CAP_MS = 30_000;
  * -> one ordinary `refit` right away, so the upgrade does not wait up to
  * refitIntervalHours for the first Refraction fit. (v0.5.0) Likewise a model without a
  * `trends` block while block heights are stored -> one `refit`, so the Trends mode appears
- * shortly after an update instead of at the next scheduled refit. Otherwise nothing.
+ * shortly after an update instead of at the next scheduled refit. (v0.6.0) Likewise a model
+ * without an `ema10050` block -> one `refit` (the 100/50 model needs no block heights).
+ * Otherwise nothing.
  */
 export function startupJobKind(
   priceCount: number,
@@ -241,6 +245,7 @@ export function startupJobKind(
   if (priceCount === 0 || current === null) return 'initial-sync';
   if (!current.refraction && heightCount === 0) return 'refit';
   if (!current.trends && heightCount > 0) return 'refit';
+  if (!current.ema10050) return 'refit';
   return null;
 }
 
@@ -505,6 +510,24 @@ export class JobRunner {
     }
   }
 
+  /**
+   * The 100/50 model (v0.6.0) on the Refraction sample's closes (Coin Metrics when usable,
+   * else the app's own completed series; heights are not needed). Never throws and never
+   * fails the refit: too few closes => null silently; an engine failure => null plus one
+   * activity event, and the record simply has no ema10050 block.
+   */
+  private async fitEmaModel(): Promise<Ema10050Record | null> {
+    try {
+      const built = buildEmaSample(this.deps.heightStore, () => this.deps.priceStore.series());
+      if (!built) return null;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return emaRecordOf(built);
+    } catch (e) {
+      this.deps.events.add('refit', `100/50 model failed (100/50 omitted): ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  }
+
   /** Resolve with the height fetch, or null (plus one event) if it exceeds the cap. */
   private async withHeightCap(p: Promise<HeightFetch>): Promise<HeightFetch | null> {
     const capMs = this.deps.heightFetchCapMs ?? HEIGHT_FETCH_CAP_MS;
@@ -670,6 +693,8 @@ export class JobRunner {
       // (v0.5.0) the power trends ride the same step on the same sample; a failure here
       // leaves both records above untouched.
       const trends = await this.fitTrendsModel();
+      // (v0.6.0) the 100/50 model rides the same step; a failure leaves every record above untouched.
+      const ema10050 = await this.fitEmaModel();
       done(3);
 
       // --- persist ----------------------------------------------------------
@@ -696,6 +721,7 @@ export class JobRunner {
         durationMs,
         ...(refraction ? { refraction } : {}),
         ...(trends ? { trends } : {}),
+        ...(ema10050 ? { ema10050 } : {}),
       };
       this.deps.modelStore.record(rec);
       this.deps.jobStats.recordDuration(job.kind, durationMs / 1000);
@@ -713,7 +739,10 @@ export class JobRunner {
       const tnote = rec.trends
         ? `; trends B=${rec.trends.fits.priceCalendar.B.toFixed(4)} calendar, ${rec.trends.fits.priceBlocktime.B.toFixed(4)} blocktime (${rec.trends.fitMs} ms)`
         : '';
-      this.deps.events.add('refit', `${job.kind} complete: ${job.summary}${rnote}${tnote}`);
+      const enote = rec.ema10050
+        ? `; 100/50 EMA ${rec.ema10050.stats.asOf.ema.toFixed(0)} on ${rec.ema10050.lastDate} (${rec.ema10050.priceSeries}, ${rec.ema10050.fitMs} ms)`
+        : '';
+      this.deps.events.add('refit', `${job.kind} complete: ${job.summary}${rnote}${tnote}${enote}`);
     } catch (e) {
       job.state = 'error';
       job.error = e instanceof Error ? e.message : String(e);

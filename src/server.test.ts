@@ -1136,3 +1136,104 @@ test('v0.5.0: PUT /api/settings {model: trends} is a quiet view change without a
     cleanup();
   }
 });
+
+// ---------------------------------------------------------------------------
+// v0.6.0: the 100/50 model
+// ---------------------------------------------------------------------------
+
+test('v0.6.0: /api/model.ema10050, /api/status.ema10050 and GET /api/ema10050 after a refit', async () => {
+  const { ctx, cleanup } = buildCtx();
+  try {
+    await withServer(ctx, async (baseUrl) => {
+      const before = await getJSON(baseUrl, '/api/ema10050');
+      assert.equal(before.status, 404);
+      assert.equal(before.body.ok, false);
+      assert.equal(before.body.error, '100/50 model not computed yet');
+      await runRefit(ctx);
+      const rec = ctx.modelStore.current()!;
+      const e = rec.ema10050!;
+      assert.ok(e, 'the refit stored a 100/50 block');
+      const model = (await getJSON(baseUrl, '/api/model')).body.data;
+      assert.deepEqual(model.ema10050, JSON.parse(JSON.stringify(e)), 'the stored block, as is');
+      assert.deepEqual(Object.keys(model.ema10050).sort(),
+        ['cycles', 'firstDate', 'firstEmaDate', 'fitMs', 'lastDate', 'lastWeek', 'params', 'points', 'priceSeries', 'stats']);
+      assert.equal(model.ema10050.params.alpha, 2 / 101);
+      // the daily series: through the record's last date, its last value the record's
+      const series = await getJSON(baseUrl, '/api/ema10050');
+      assert.equal(series.status, 200);
+      const s = series.body.data;
+      assert.deepEqual(Object.keys(s).sort(), ['closes', 'count', 'dates', 'ema', 'end', 'priceSeries', 'start']);
+      assert.equal(s.end, e.lastDate);
+      assert.equal(s.count, s.dates.length);
+      assert.equal(s.closes.length, s.count);
+      assert.equal(s.ema.length, s.count);
+      assert.equal(s.priceSeries, e.priceSeries);
+      assert.equal(s.ema[s.count - 1], e.stats.asOf.ema);
+      assert.equal(s.closes[s.count - 1], e.stats.asOf.close);
+      assert.equal(s.dates.indexOf(e.firstEmaDate), s.ema.findIndex((v: number | null) => v !== null));
+      // cached: a second request returns the same payload (no recomputation needed)
+      const again = (await getJSON(baseUrl, '/api/ema10050')).body.data;
+      assert.deepEqual(again, s);
+      const raw = await (await fetch(baseUrl + '/api/ema10050')).text();
+      assert.ok(!/NaN|Infinity/.test(raw));
+      // status: the last close's values, and today's live value with the spot
+      const st = (await getJSON(baseUrl, '/api/status')).body.data;
+      const today = new Date().toISOString().slice(0, 10);
+      assert.deepEqual(Object.keys(st.ema10050).sort(),
+        ['date', 'deviationNowPct', 'emaNow', 'lastClose', 'lowerNow', 'priceSeries', 'spot', 'staleDays']);
+      assert.equal(st.ema10050.date, today);
+      assert.deepEqual(st.ema10050.lastClose, e.stats.asOf);
+      if (st.ema10050.emaNow !== null) {
+        assert.ok(Math.abs(st.ema10050.emaNow - ((2 / 101) * st.spot.usd + (99 / 101) * e.lastWeek.ema)) < 1e-6);
+        assert.equal(st.ema10050.lowerNow, st.ema10050.emaNow / 2);
+      }
+      // the existing blocks are still there
+      assert.ok(st.refraction && st.trends && model.refraction && model.trends);
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test('v0.6.0: an old record (no ema10050) and a damaged block are served without one; nothing breaks', async () => {
+  const { ctx, cleanup } = buildCtx();
+  try {
+    await withServer(ctx, async (baseUrl) => {
+      await runRefit(ctx);
+      const { ema10050: _e, ...old } = ctx.modelStore.current()!;
+      ctx.modelStore.record({ ...old });
+      let model = (await getJSON(baseUrl, '/api/model')).body.data;
+      assert.equal('ema10050' in model, false);
+      let st = (await getJSON(baseUrl, '/api/status')).body.data;
+      assert.equal('ema10050' in st, false);
+      assert.ok(st.trends && st.refraction);
+      assert.equal((await getJSON(baseUrl, '/api/ema10050')).status, 404);
+      ctx.modelStore.record({ ...old, ema10050: { lastDate: 'x', stats: {} } as never });
+      model = (await getJSON(baseUrl, '/api/model')).body.data;
+      assert.equal('ema10050' in model, false);
+      st = (await getJSON(baseUrl, '/api/status')).body.data;
+      assert.equal('ema10050' in st, false);
+      assert.equal((await getJSON(baseUrl, '/api/ema10050')).status, 404);
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test('v0.6.0: PUT /api/settings {model: ema10050} is a quiet view change without a refit', async () => {
+  const { ctx, cleanup } = buildCtx();
+  try {
+    await withServer(ctx, async (baseUrl) => {
+      const ok = await putJSON(baseUrl, '/api/settings', { model: 'ema10050' });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body.data.model, 'ema10050');
+      assert.equal(ctx.jobRunner.last(), null);
+      assert.equal(ctx.events.list().filter((e) => e.msg === 'settings updated via API').length, 0);
+      const bad = await putJSON(baseUrl, '/api/settings', { model: 'ema' });
+      assert.equal(bad.status, 400);
+      assert.ok(bad.body.errors.some((x: string) => x.includes("'ema10050'")));
+    });
+  } finally {
+    cleanup();
+  }
+});

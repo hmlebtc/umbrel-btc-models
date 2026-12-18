@@ -9,6 +9,7 @@
 import type { PublishedPowerLaw, PublishedRefraction, PublishedTrends } from './published.js';
 import type { RefractionFit, RefractionRecordLow, RefractionStress } from './refraction.js';
 import type { TrendKey, TrendTables, TrendsFit } from './trends.js';
+import type { EmaPoint, EmaResult } from './ema10050.js';
 
 // ---------------------------------------------------------------------------
 // Core observations & price store (spec section 3)
@@ -320,6 +321,66 @@ export interface FitRecord {
    * records written before it, when there was no sample, or when the fit failed.
    */
   trends?: TrendsRecord;
+  /**
+   * The 100/50 model (Plan C's 100-week EMA and the line 50% below it) computed in the
+   * same job (v0.6.0). Compact: parameters, the last close's values, the statistics and
+   * the cycle table — never the daily series (that is served by /api/ema10050). Absent
+   * on records written before it, or when the computation failed.
+   */
+  ema10050?: Ema10050Record;
+}
+
+/** The definitions the 100/50 values were computed under (all fixed; see src/ema10050.ts). */
+export interface Ema10050Params {
+  spanWeeks: number;
+  alpha: number;
+  lowerFraction: number;
+  weekClose: 'Sunday';
+  thresholdsPct: number[];
+  sampleStart: string;
+  cycle: { firstYear: number; everyYears: number; lengthYears: number };
+}
+
+/** The 100/50 block of a fit record (v0.6.0). */
+export interface Ema10050Record extends EmaResult {
+  params: Ema10050Params;
+  /** The close series it was computed on (the Refraction sample's rule). */
+  priceSeries: PriceSeriesKind;
+  /** Wall-clock milliseconds the computation took. */
+  fitMs: number;
+}
+
+/**
+ * `GET /api/ema10050` (v0.6.0): the daily series of the current record's 100/50 block,
+ * recomputed from the stored closes it was computed on, through the record's last date.
+ * Parallel arrays; `ema[i]` is null before the first weekly close.
+ */
+export interface ApiEma10050Series {
+  priceSeries: PriceSeriesKind;
+  start: string;
+  end: string;
+  count: number;
+  dates: string[];
+  closes: number[];
+  ema: Array<number | null>;
+}
+
+/**
+ * `/api/status.ema10050` (v0.6.0): the record's last close, and today's live value of the
+ * unfinished weekly bar with the live spot (alpha * spot + (1 - alpha) * W of the last
+ * Sunday before today), null without a spot or when that Sunday is not in the record.
+ */
+export interface StatusEma10050 {
+  /** Today's UTC date. */
+  date: string;
+  lastClose: EmaPoint;
+  staleDays: number;
+  spot: number | null;
+  emaNow: number | null;
+  lowerNow: number | null;
+  /** (spot / emaNow - 1) * 100. */
+  deviationNowPct: number | null;
+  priceSeries: PriceSeriesKind;
 }
 
 /** The power trends fit plus its provenance (v0.5.0). */
@@ -398,8 +459,8 @@ export interface Job {
 
 export type SourceMode = 'auto' | 'manual';
 
-/** Which model the dashboard's chart/readouts show (all are always fitted; `trends` since v0.5.0). */
-export type ModelKind = 'powerLaw' | 'refraction' | 'trends';
+/** Which model the dashboard's chart/readouts show (all are always fitted; `trends` since v0.5.0, `ema10050` since v0.6.0). */
+export type ModelKind = 'powerLaw' | 'refraction' | 'trends' | 'ema10050';
 
 /**
  * Where the displayed numbers come from (v0.3.0): the app's own live refit, or the
@@ -569,6 +630,8 @@ export interface ApiStatus {
   refraction?: StatusRefraction;
   /** The six power trends now (v0.5.0); absent when the fit has no trends. */
   trends?: StatusTrends;
+  /** The 100/50 model now (v0.6.0); absent when the fit has no 100/50 block. */
+  ema10050?: StatusEma10050;
   /** The models' PUBLISHED constants evaluated now (v0.3.0, additive). */
   published?: StatusPublished;
 }
@@ -630,6 +693,8 @@ export interface ApiModel {
   refraction?: RefractionRecord;
   /** The current record's power trends with their two tables (v0.5.0); absent when it has none. */
   trends?: ApiTrends;
+  /** The current record's 100/50 block (v0.6.0); absent when it has none. Its daily series is at /api/ema10050. */
+  ema10050?: Ema10050Record;
   /**
    * The models' published constants (v0.3.0, static; src/published.ts). `trends` since
    * v0.5.0, with its two tables evaluated on the live fit's dates and heights when the
