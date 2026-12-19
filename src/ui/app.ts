@@ -1474,6 +1474,9 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       setText("ro_rstress_sub", stressCaption(rfFit.stress));
     }
   }
+  // (v0.6.1) Which version of the Refraction model both Values settings implement:
+  // the specification named in RF_SPEC. Labelling only - no number depends on it.
+  var RF_SPEC = "Plan C's 2026-11-24 specification";
   // Corner note, staleness chip and explainer data-source sentence (U3, U8).
   function renderRfNotes() {
     var on = rfActive(), pub = pubActive(), rfFit = curRf();
@@ -1488,7 +1491,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     }
     if (!on) return;
     if (pub) {
-      setText("bandModeNote", "Refraction · published coefficients (" + rfPub.source + (rfPub.asOf ? ", " + fmtAsOf(rfPub.asOf) : "") + ") — line positions inferred");
+      setText("bandModeNote", "Refraction · " + RF_SPEC + " · published coefficients (" + rfPub.source + (rfPub.asOf ? ", " + fmtAsOf(rfPub.asOf) : "") + ") — line positions inferred");
       setText("rfExplainSources", "The published lines were fitted by the author on Coin Metrics daily closes; the app only evaluates them, so its own price series does not move them. ");
       // (v0.4.0) the record-low and stress lines are the app's own: Live refit only
       // (the record-low paragraph carries that note as its data-pub wording)
@@ -1499,7 +1502,7 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
     // a live fit from a model.json written before v0.4.0 has neither line yet
     show("rfExplainRecordLow", RF.hasExtra(rfFit, "rlow"));
     show("rfExplainStress", RF.hasExtra(rfFit, "rstress"));
-    setText("bandModeNote", "Refraction (Plan C) · " + seriesName(rfFit.priceSeries) + " · fit through " + rfFit.dataEnd);
+    setText("bandModeNote", "Refraction · " + RF_SPEC + " · " + seriesName(rfFit.priceSeries) + " · fit through " + rfFit.dataEnd);
     setText("rfExplainSources", rfFit.priceSeries === "canonical" ?
       "Prices are the app's own daily price series: Coin Metrics closes - the series the author uses - were not available for the latest fit, so the top line can sit several percent away from his. " :
       "Prices are Coin Metrics daily closes, the series the author uses. ");
@@ -3534,8 +3537,12 @@ export const APP_JS: string = String.raw`/* PLAPP_MAIN */
       if (trPub) out.push("Trends: " + trPub.source + "'s six power trends" + (trPub.asOf ? " as printed on " + fmtAsOf(trPub.asOf) : "") +
         ". His A, B, R², error and Diebold-Mariano figures are shown as printed; the lines use constants back-solved to reproduce his table, on the app's own dates and block heights.");
     }
-    return out.concat(HELP.valuesSwitch.slice(1));
+    var rest = HELP.valuesSwitch.slice(1);
+    // (v0.6.1) in Refraction mode only: which version of his model the lines follow
+    if (rfActive()) rest.splice(1, 0, RF_SPEC_HELP);
+    return out.concat(rest);
   }
+  var RF_SPEC_HELP = "Which version, Refraction: Live refit and Published both follow " + RF_SPEC + " of the model. His later Bitcoin Percentile Model chart, in his article of 3 December 2026, uses a different anchor and decay, and he has not published their coefficients. On his table of 2 December 2026 its lines were about 8-12% lower than the app's published Refraction lines, while the percentile reading of the price was similar, so neither setting will match his current chart.";
   var HELP_PUB_PL = {
     fairValue: "The published power-law trend at today's date: its author's fixed calendar trend, A x (1 + t)^n with t = days since genesis, evaluated for today. It does not move when the app refits.",
     deviation: "How far the live price sits from the published trend today: (spot - trend) / trend. Negative means price is below the published trend; positive means above.",

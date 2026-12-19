@@ -417,7 +417,7 @@ test("Refraction mode: readouts, switch, tables and corner note follow the setti
   assert.equal(b.el("ytHeadPrice").style.display, "none");
   assert.equal(b.el("rfLegendMain").style.display, "");
   assert.equal(b.el("plLegendMain").style.display, "none");
-  assert.equal(b.el("bandModeNote").textContent, "Refraction (Plan C) · Coin Metrics closes · fit through " + FIT.dataEnd, "U3 corner note");
+  assert.equal(b.el("bandModeNote").textContent, "Refraction · Plan C's 2026-11-24 specification · Coin Metrics closes · fit through " + FIT.dataEnd, "U3 corner note");
   assert.match(b.el("rfExplainSources").textContent, /Coin Metrics daily closes/, "U8 data-source sentence from priceSeries");
   // falsifiability: the two Refraction chips replace the three power-law ones
   const f = b.el("falsifiability").innerHTML;
@@ -955,7 +955,9 @@ test("Published power law: the explainer and the help popovers describe the publ
   assert.equal(pubParas.length, 4, "three power-law paragraphs and one Refraction paragraph");
   assert.equal((DASHBOARD_HTML.match(/ data-pubrf="/g) || []).length, 2, "Refraction Caveats and the year-table footer");
   // names and dates are filled from the served block, never written into the shell
-  for (const n of ["Santostasi", "24 Nov 2026", "2026-11-24", "8 Dec 2026", "2026-12-08"]) assert.ok(!DASHBOARD_HTML.includes(n), "shell carries " + n);
+  // (v0.6.1: except the label of the specification the engine implements, a fixed fact of the code)
+  const shell = DASHBOARD_HTML.split("Plan C's 2026-11-24 specification").join("");
+  for (const n of ["Santostasi", "24 Nov 2026", "2026-11-24", "8 Dec 2026", "2026-12-08"]) assert.ok(!shell.includes(n), "shell carries " + n);
   assert.ok(DASHBOARD_HTML.includes("%PLSRC%") && DASHBOARD_HTML.includes("%RFDATE%"));
   assert.ok(vh.includes("Source note: " + PUB_BLOCK.powerLaw.note) && vh.includes("Source note: " + PUB_BLOCK.refraction.note), "notes shown");
   assert.ok(/Porkopolis Economics's calendar price trend/.test(vh) && /different data, a different clock and a different date/.test(vh) && !/commonly/.test(vh), vh);
@@ -979,7 +981,7 @@ test("Published Refraction: the page runs on the published set; Today equals /ap
   assert.equal(b.el("ro_A_sub").textContent, "published, 24 Nov 2026 — not refit");
   assert.equal(b.el("ro_r2_sub").textContent, "published, 24 Nov 2026 — not refit");
   assert.equal(b.el("ro_days").textContent, NOW_H.toLocaleString("en-US"), "heights still come from the status block");
-  assert.equal(b.el("bandModeNote").textContent, "Refraction · published coefficients (Plan C, 24 Nov 2026) — line positions inferred");
+  assert.equal(b.el("bandModeNote").textContent, "Refraction · Plan C's 2026-11-24 specification · published coefficients (Plan C, 24 Nov 2026) — line positions inferred");
   // the staleness chip and "fit through" wording do not apply (staleDays is 139 here)
   assert.equal(b.el("rfStaleChip").style.display, "none");
   assert.equal(b.el("pubChip").style.display, "");
@@ -1170,7 +1172,7 @@ test("review fixes: a malformed asOf is treated as undated (text and file name)"
   try {
     const b = await boot({ model: "refraction", fitSource: "published" });
     assert.equal(b.app.values && (b.app.values as () => string)(), "published");
-    assert.equal(b.el("bandModeNote").textContent, "Refraction · published coefficients (Plan C) — line positions inferred");
+    assert.equal(b.el("bandModeNote").textContent, "Refraction · Plan C's 2026-11-24 specification · published coefficients (Plan C) — line positions inferred");
     assert.equal(b.el("ro_A_sub").textContent, "published — not refit");
     assert.ok(!((b.app.help as (k: string) => string[])("valuesSwitch").join(" ").includes("..")));
   } finally {

@@ -6,7 +6,7 @@ manifestVersion: 1
 id: hmlebtc-powerlaw-model
 category: finance
 name: BTC Power Law Model
-version: "0.6.0"
+version: "0.6.1"
 tagline: Bitcoin power law and Refraction models, refit from live data by default, projected to 2045
 icon: https://raw.githubusercontent.com/hmlebtc/umbrel-btc-models/main/assets/icon-512.png
 # Umbrel renders the description literally - each paragraph is one physical
@@ -31,6 +31,18 @@ defaultPassword: ""
 submitter: hmlebtc
 submission: https://github.com/hmlebtc/umbrel-btc-models
 releaseNotes: |
+  v0.6.1 - labelling only: the Refraction view now says which version of Plan C's model it follows.
+
+  In the Refraction view, with both Live refit and Published values, the corner note now reads
+  "Plan C's 2026-11-24 specification", and the "What am I looking at?" panel and the Values help
+  explain why: the app implements the Refraction model as Plan C specified it on 24 November 2026.
+  His later Bitcoin Percentile Model chart, in his article of 3 December 2026, uses a different
+  anchor and decay whose coefficients he has not published; on his table of 2 December 2026 its
+  lines sat about 8-12% below the app's published Refraction lines, while the percentile reading of
+  the price was similar. So the lines in this app will not match his current chart. No number,
+  line, fit or data source has changed, and the other three modes are untouched. No data or
+  settings migration needed. Not financial advice.
+
   v0.6.0 - a fourth mode, 100/50: Plan C's 100-week moving average and the line 50% below it.
 
   A 100/50 pill joins Power law, Refraction and Trends on the Model switch. It shows the Bitcoin
