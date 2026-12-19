@@ -546,3 +546,47 @@ test("chart: the log y axis keeps at least three labels on the 100/50 view's sho
   assert.ok(pl.length >= 3);
   for (const t of pl) assert.match(t, /^\$(1|3)(0*|0*K|0*M|0*B|0*T|\.00)$|^\$(1|3)0*,000$/, "power-law full range: " + pl.join(","));
 });
+
+// v0.6.1: the Refraction view says which version of Plan C's model it implements
+// (his 2026-11-24 specification) and that his later Percentile Model chart differs;
+// the label is Refraction-only and never left behind after a mode switch.
+const RF_SPEC = "Plan C's 2026-11-24 specification";
+const RF_SPEC_P = [
+  "Which version: the lines here follow Plan C's 2026-11-24 specification of the Refraction model, with both Live refit and Published values",
+  "His later Bitcoin Percentile Model chart, in his article of 3 December 2026, uses a different anchor and decay, and he has not published their coefficients.",
+  "On his table of 2 December 2026 its lines sat about 8-12% below the app's published Refraction lines, while the percentile reading of the price was similar, so the lines here will not match his current chart.",
+];
+const RF_SPEC_HELP = "Which version, Refraction: Live refit and Published both follow Plan C's 2026-11-24 specification of the model.";
+test("v0.6.1: the 2026-11-24 specification label is shown in Refraction (Live and Published) and gone in the other three modes", async () => {
+  // the explainer paragraph lives in the Refraction panel only, unchanged by the Values switch
+  const panelRf = DASHBOARD_HTML.slice(DASHBOARD_HTML.indexOf('id="explainPanelRf"'), DASHBOARD_HTML.indexOf('id="explainPanelTr"'));
+  for (const s of RF_SPEC_P) {
+    assert.ok(panelRf.includes(s), "Refraction explainer lacks: " + s);
+    assert.equal(DASHBOARD_HTML.replace(APP_JS, "").split(s).length, 2, "said once in the shell: " + s);
+  }
+  assert.ok(!/<p id="rfExplainSpec" data-pub/.test(DASHBOARD_HTML), "same wording for both values");
+  for (const fitSource of ["live", "published"]) {
+    const b = await boot({ model: "refraction", fitSource, prefs: { "bpl.prefs.v1": JSON.stringify({ explain: true }) } });
+    const rfState = (what: string): void => {
+      assert.equal(modeOf(b), "refraction", what);
+      assert.equal(valuesOf(b), fitSource, what);
+      assert.ok(b.el("bandModeNote").textContent.startsWith("Refraction · " + RF_SPEC + " · "), what + ": " + b.el("bandModeNote").textContent);
+      assert.equal(shown(b, "explainPanelRf"), true, what + ": explainer");
+      assert.ok(help(b, "valuesSwitch").includes(RF_SPEC_HELP), what + ": popover");
+      assert.ok(help(b, "valuesSwitch").includes("its lines were about 8-12% lower than the app's published Refraction lines"), what);
+    };
+    if (!shown(b, "explainPanelRf")) { click(b, "explainToggle"); await b.flush(); }
+    rfState(fitSource + " boot");
+    for (const m of ["powerLaw", "trends", "ema10050"]) {
+      click(b, "model_" + m); await b.flush();
+      const what = fitSource + " -> " + m;
+      assert.equal(modeOf(b), m, what);
+      assert.ok(!b.el("bandModeNote").textContent.includes("2026-11-24"), what + ": " + b.el("bandModeNote").textContent);
+      assert.equal(shown(b, "explainPanelRf"), false, what + ": explainer");
+      assert.ok(!help(b, "valuesSwitch").includes("Which version, Refraction"), what + ": popover");
+      assert.ok(!help(b, "valuesSwitch").includes("8-12%"), what + ": popover");
+      click(b, "model_refraction"); await b.flush();
+      rfState(what + " -> refraction");
+    }
+  }
+});

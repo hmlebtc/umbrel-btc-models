@@ -378,7 +378,10 @@ test('no other runtime module carries a published coefficient', () => {
     '1.0117e-17', 'Santostasi'];
   for (const f of files) {
     if (f.endsWith(join('', 'published.js')) && dirname(f) === root) continue;
-    const src = readFileSync(f, 'utf8');
+    // v0.6.1: the one allowed mention is the label of the specification the engine
+    // implements (both Values settings), a fixed fact of the code, not the published
+    // set's date - which the page still fills from the served block
+    const src = readFileSync(f, 'utf8').split("Plan C's 2026-11-24 specification").join('');
     for (const n of needles) assert.ok(!src.includes(n), f + ' contains ' + n);
   }
 });

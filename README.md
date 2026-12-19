@@ -178,6 +178,17 @@ published description and tables, and refits it from data; it is not affiliated 
 reviewed by its author, and any error here is this app's, not his. The explanations below are in this
 README's own words, not his.
 
+**Which version: Plan C's 2026-11-24 specification.** Both Values settings (Live refit and Published) follow
+the Refraction model as Plan C specified it on 24 November 2026: the anchor is the 5th-percentile quantile
+regression of log price on log block height, and the decay is `S(h) = 1 - tanh(c * h / 200000) ^ 1.25`. In
+his article of 3 December 2026 his "Bitcoin Percentile Model" chart uses a different specification - an
+anchor fitted through each cycle's percentile low and a decay fitted to each cycle's percentile high - and
+he has not published its coefficients. On his table of 2 December 2026 those lines sat about 8-12% below
+this app's published Refraction lines (his fair value $89,940 against about $98-99K here; his 0.1th
+percentile $50,585 against about $55K), while the percentile reading of the price was similar. So the lines
+here will not match his current chart; the dashboard says so in the Refraction corner note, the "What am I
+looking at?" panel and the Values help. These figures are as of those dates and are not updated.
+
 **Protocol time instead of calendar time.** The power-law model above measures time in days since genesis.
 Refraction measures it in **block height** `h` - how many blocks the chain has mined by the close in
 question. Blocks arrive on average every ten minutes but not on a fixed schedule, so the same calendar
@@ -578,6 +589,10 @@ computation; the saved choice still applies when you switch to another model.
 - **Published** shows fixed constants instead. They are frozen as of this release: they do not move when the
   app refits or as daily closes arrive, and change only with an app update.
 
+Neither setting reproduces Plan C's later Percentile Model chart (article of 3 December 2026): both follow his
+2026-11-24 Refraction specification, and his newer anchor and decay are unpublished. See
+[Which version](#the-refraction-model) above.
+
 **Published Refraction.** Plan C's coefficients as published with his tables for the daily close of 24 Nov
 2026 (5,974 Coin Metrics daily closes, 2010-07-18 to 2026-11-24): `b0 = -29.445`, `b1 = 5.722`, `c = 0.1968`,
 with `alpha = 5/4`, the model-definition constant the engine also uses. He does not publish where each
@@ -891,6 +906,11 @@ this app tries to surface these caveats rather than bury them:
 - **100/50: the statistics are history.** Shares and counts of past closes say nothing certain about the next
   cycle; as of the 17 December 2026 close the 50% line had been crossed on one day since 2013 (2015-01-14), which
   is a record, not a floor.
+- **Refraction: the lines follow the 2026-11-24 specification, not his later chart.** Plan C's Percentile
+  Model chart in his article of 3 December 2026 uses a different anchor and decay whose coefficients are not
+  published; on his 2 December 2026 table its lines were about 8-12% below this app's published Refraction
+  lines, with a similar percentile reading of the price. Neither Live refit nor Published will match his
+  current chart, and the app cannot follow the newer version until he publishes its coefficients.
 - **Refraction: the record-low and stress lines are not floors.** They record the deepest close so far and
   the worst walk-forward miss of an earlier 0.1% line; daily closes can go below both, and one episode can
   set either. See [Record low and stress lines](#record-low-and-stress-lines).
